@@ -458,7 +458,7 @@ void vicii_powerup(void)
     fclose(fp);
 
     overlayMem[0x83] = 1; // major
-    overlayMem[0x84] = 16; // minor
+    overlayMem[0x84] = 20; // minor (1.20: the 6502 co-processor)
     overlayMem[0x90] = 'S';
     overlayMem[0x91] = 'I';
     overlayMem[0x92] = 'M';

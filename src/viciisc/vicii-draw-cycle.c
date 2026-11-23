@@ -74,6 +74,14 @@ static uint8_t hires_color_data_pipe0[2] = {0,0};
 static uint8_t hires_color_data_pipe1[2] = {0,0};
 static uint8_t hires_cursor_pipe0[2] = {0,0};
 static uint8_t hires_cursor_pipe1[2] = {0,0};
+
+/* Sprite to background collision support for hires modes. The valid
+   flags track whether the pixel data came from inside the display
+   window (matches hires_shift_valid/hires_pixel_valid in the RTL). */
+static uint8_t hires_valid_pipe0 = 0;
+static uint8_t hires_valid_pipe1 = 0;
+static uint8_t hires_valid_latched = 0;
+static uint8_t hires_pixel_valid = 0;
 /* foreground/background graphics */
 
 static uint8_t gbuf_pipe0_reg = 0;
@@ -122,6 +130,8 @@ static int border_state = 0;
 static uint8_t render_buffer[8];
 static uint8_t kawari_render_buffer[16];
 static uint8_t pri_buffer[8];
+/* non-zero if the hires pixel is a foreground pixel (for collisions) */
+static uint8_t kawari_fg_buffer[16];
 
 static uint8_t pixel_buffer[8];
 static uint8_t kawari_pixel_buffer[16];
@@ -247,6 +257,7 @@ static DRAW_INLINE void draw_kawari_graphics(int i, unsigned int cycle_flags)
 
     if (i % 8 == xscroll_pipe) {
        hires_ff = 0;
+       hires_valid_latched = hires_valid_pipe1;
        //if (vis_en && vicii.vborder == 0) {
          switch (vicii.hires_mode) {
            case 0b000:
@@ -279,24 +290,28 @@ static DRAW_INLINE void draw_kawari_graphics(int i, unsigned int cycle_flags)
         case 0b000:
         case 0b001:
            hires_pixel_value = (hires_pixel_data_latched & 0x80) ? 1 : 0;
+           hires_pixel_valid = hires_valid_latched;
            hires_pixel_data_latched <<= 1;
            break;
         case 0b010:
            // 320x200x16
            if (hires_ff & 1) {
               hires_pixel_value = hires2_pixel_data_latched >> 12;
+              hires_pixel_valid = hires_valid_latched;
               hires2_pixel_data_latched <<= 4;
            }
            break;
         case 0b011:
            // 640x200x4
            hires_pixel_value = hires2_pixel_data_latched >> 12;
+           hires_pixel_valid = hires_valid_latched;
            hires2_pixel_data_latched <<= 2;
            break;
         case 0b100:
            // 160x200x16
            if (hires_ff == 0) {
               hires_pixel_value = hires2_pixel_data_latched >> 12;
+              hires_pixel_valid = hires_valid_latched;
               hires2_pixel_data_latched <<= 4;
            }
            break;
@@ -316,8 +331,21 @@ static DRAW_INLINE void draw_kawari_graphics(int i, unsigned int cycle_flags)
     uint8_t cond1;
     uint8_t cond2;
     uint8_t cond3;
+    uint8_t d021;
+    uint8_t fg;
 
     hires_color = hires_color_data_latched & 0xf;
+
+    /*
+     * Sprite to background collision policy for hires modes:
+     *   text / color cell modes : foreground if the pixel bit is set
+     *       (text: also reverse video and underline; blink and cursor
+     *        are intentionally ignored)
+     *   packed pixel modes : foreground if color != background ($d021)
+     * Pixels outside the display window are never foreground.
+     */
+    d021 = cregs[0x21] & 0xf;
+    fg = 0;
 
     switch (vicii.hires_mode) {
         case 0b000:
@@ -335,23 +363,26 @@ static DRAW_INLINE void draw_kawari_graphics(int i, unsigned int cycle_flags)
            cond2 = hires_under && vicii.hires_rc == 7;
            cond3 = hires_pixel_value ^ (hires_reverse | hires_cursor_pipe1[i/8]);
            kawari_render_buffer[i] = cond1 ? (cond2 ? hires_color : (cond3 ? hires_color : COL_D021)) : COL_D021;
+           fg = cond2 || ((hires_pixel_value & 1) ^ hires_reverse);
            break;
         case 0b001:
            kawari_render_buffer[i] = hires_pixel_value ? hires_color : COL_D021;
-           // TODO is background pixel
+           fg = hires_pixel_value & 1;
            break;
         case 0b010:
         case 0b100:
            kawari_render_buffer[i] = hires_pixel_value & 0b1111;
-           // TODO is background pixel
+           fg = (hires_pixel_value & 0b1111) != d021;
            break;
         case 0b011:
            kawari_render_buffer[i] = ((vicii.hires_color_base & 0b11) << 2) | (hires_pixel_value >> 2);
-           // TODO is background pixel
+           fg = (((vicii.hires_color_base & 0b11) << 2) | ((hires_pixel_value >> 2) & 0b11)) != d021;
            break;
        default:
            break;
     }
+
+    kawari_fg_buffer[i] = (hires_pixel_valid && fg) ? 1 : 0;
 }
 
 static DRAW_INLINE void draw_graphics8(unsigned int cycle_flags)
@@ -423,6 +454,7 @@ static DRAW_INLINE void draw_graphics8(unsigned int cycle_flags)
     hires_color_data_pipe1[1] = hires_color_data_pipe0[1];
     hires_cursor_pipe1[0] = hires_cursor_pipe0[0];
     hires_cursor_pipe1[1] = hires_cursor_pipe0[1];
+    hires_valid_pipe1 = hires_valid_pipe0;
 
 
     /* this makes sure gbuf is 0 outside the visible area
@@ -437,8 +469,10 @@ static DRAW_INLINE void draw_graphics8(unsigned int cycle_flags)
         hires_color_data_pipe0[1] = vicii.hires_color_data[1];
         hires_cursor_pipe0[0] = vicii.hires_cursor[0];
         hires_cursor_pipe0[1] = vicii.hires_cursor[1];
+        hires_valid_pipe0 = 1;
     } else {
         gbuf_pipe0_reg = 0;
+        hires_valid_pipe0 = 0;
 
         hires_pixel_data_pipe0[0] = 0;
         hires_pixel_data_pipe0[1] = 0;
@@ -591,7 +625,11 @@ static DRAW_INLINE void draw_sprites(int i)
             }
         }
         /* if there was a foreground pixel, trigger collision */
-        if (pixel_pri) {
+        /* In hires modes, each sprite pixel covers two hires pixels and
+           a collision triggers if either one is a foreground pixel. */
+        if (vicii.hires_enabled ?
+                (kawari_fg_buffer[i * 2] | kawari_fg_buffer[i * 2 + 1]) :
+                pixel_pri) {
             vicii.sprite_background_collisions |= collision_mask;
         }
     }

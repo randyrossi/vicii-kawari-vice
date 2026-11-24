@@ -132,10 +132,47 @@ static int coproc_is_reg(int idx)
     return idx >= VICII_COPROC_REG_LO && idx <= VICII_COPROC_REG_HI;
 }
 
+/* Extended palette indices (EXT_REG_EXTENDED_PALETTE_START..END, since
+   1.20). Like the co-processor registers these live in the overlay address
+   range but are real registers: they reset to 0 and are never persisted.
+   Byte n holds bits [n*8 +: 8] of the 128 bit extended_palettes reg in
+   registers_ram.vi, so palette p (0-7) entry e (0-3) is the nibble at bit
+   offset p*16 + e*4. */
+#define VICII_EXT_PALETTE_REG_LO 0xd0
+#define VICII_EXT_PALETTE_REG_HI 0xdf
+
+static uint8_t extended_palettes[16];
+
+static int ext_palette_is_reg(int idx)
+{
+    return idx >= VICII_EXT_PALETTE_REG_LO && idx <= VICII_EXT_PALETTE_REG_HI;
+}
+
+/* Nonzero when the enhanced legacy multicolor char mode is selected: extra
+   regs activated, hires disabled and the hires mode bits == 111 (which are
+   the legacy enhanced mode bits when hires is disabled). See
+   pixel_sequencer.v. */
+int vicii_enhanced_mc_char(void)
+{
+    return extra_regs_activated && !vicii.hires_enabled &&
+           vicii.hires_mode == 0b111;
+}
+
+/* Color index for palette (0-7), entry (0-3) */
+uint8_t vicii_extended_palette(int palette, int entry)
+{
+    return (extended_palettes[(palette & 7) * 2 + ((entry >> 1) & 1)]
+            >> ((entry & 1) * 4)) & 0xf;
+}
+
 static void overlay_write(int idx, uint8_t value)
 {
     if (coproc_is_reg(idx)) {
         vicii_coproc_write_reg(idx, value);
+        return;
+    }
+    if (ext_palette_is_reg(idx)) {
+        extended_palettes[idx - VICII_EXT_PALETTE_REG_LO] = value;
         return;
     }
     overlayMem[idx] = value;
@@ -147,6 +184,9 @@ static uint8_t overlay_read(int idx)
 {
     if (coproc_is_reg(idx)) {
         return vicii_coproc_read_reg(idx);
+    }
+    if (ext_palette_is_reg(idx)) {
+        return extended_palettes[idx - VICII_EXT_PALETTE_REG_LO];
     }
     return overlayMem[idx];
 }

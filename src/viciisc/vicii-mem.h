@@ -36,6 +36,8 @@ extern unsigned char overlayMem[256];
 
 /* Nonzero while a DMA, fill, copy or blitter owns video RAM port A. */
 extern int vicii_legacy_busy(void);
+extern int vicii_enhanced_mc_char(void);
+extern uint8_t vicii_extended_palette(int palette, int entry);
 
 extern void vicii_store(uint16_t addr, uint8_t value);
 extern void vicii_poke(uint16_t addr, uint8_t value);

@@ -246,6 +246,23 @@ static DRAW_INLINE void draw_graphics(int i)
             break;
     }
 
+    /*
+     * Kawari enhanced legacy multicolor char mode (ECM=0 BMM=0 MCM=1 with
+     * extra regs activated and hires mode bits == 111). The lower 3 bits
+     * of the color nibble select one of 8 extended palettes of 4 color
+     * indices each. Bit 3 still selects 2x wide (all four indices used)
+     * or 1x wide pixels (index 1 for set pixels, index 0 for clear
+     * pixels). Foreground/background priority is unchanged. Matches
+     * pixel_sequencer.v.
+     */
+    if (vmode == 0x04 && vicii_enhanced_mc_char()) {
+        if (cbuf_reg & 0x08) {
+            cc = vicii_extended_palette(cbuf_reg & 0x07, px);
+        } else {
+            cc = vicii_extended_palette(cbuf_reg & 0x07, (px & 0x2) ? 1 : 0);
+        }
+    }
+
     render_buffer[i] = cc;
     pri_buffer[i] = pixel_pri;
 }

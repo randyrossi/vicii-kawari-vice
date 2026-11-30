@@ -463,8 +463,8 @@ void vicii_powerup(void)
     overlayMem[0x91] = 'I';
     overlayMem[0x92] = 'M';
     overlayMem[0x93] = '\0';
-    overlayMem[0x87] = 1+2+8+64+128; // TODO
-    overlayMem[0x88] = '\0';
+    overlayMem[0x87] = 1+2+8+64+128; // TODO define these properly
+    overlayMem[0x88] = 1; // TODO define these properly
     // TODO Other flags and read-only stuff should go here
 
     // Install colors now

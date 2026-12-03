@@ -38,6 +38,10 @@ extern unsigned char overlayMem[256];
 extern int vicii_legacy_busy(void);
 extern int vicii_enhanced_mc_char(void);
 extern uint8_t vicii_extended_palette(int palette, int entry);
+extern uint8_t vicii_sprite_enh(void);
+extern void vicii_sprite_enh_reset(void);
+extern uint8_t vicii_sprite_plane_fetch(int sprite, int plane, uint8_t pointer,
+                                        uint8_t mc);
 
 extern void vicii_store(uint16_t addr, uint8_t value);
 extern void vicii_poke(uint16_t addr, uint8_t value);

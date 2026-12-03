@@ -165,8 +165,76 @@ uint8_t vicii_extended_palette(int palette, int entry)
             >> ((entry & 1) * 4)) & 0xf;
 }
 
+/* Enhanced sprite enable (EXT_REG_SPRITE_ENH, since 1.21). One bit per
+   sprite. Like the registers above this lives in the overlay address range
+   but is a real register: it resets to 0, is never persisted and can only
+   be written while the extra regs are activated. Matches registers_ram.vi
+   and registers_common.vi. */
+#define VICII_SPRITE_ENH_REG 0xe0
+
+/* Per sprite base for the extra bitplanes (EXT_REG_SPRITE_ENH_BASE0-7 and
+   EXT_REG_SPRITE_ENH_BASE_MSB). 9 bits per sprite: the low 8 bits in one
+   register per sprite and bit 8 of all sprites in the MSB register. Same
+   rules as the enable register. */
+#define VICII_SPRITE_ENH_BASE_MSB_REG 0xe1
+#define VICII_SPRITE_ENH_BASE0_REG 0xe8
+#define VICII_SPRITE_ENH_BASE7_REG 0xef
+
+static uint8_t sprite_enh_en;
+static uint16_t sprite_enh_base[8];
+
+/* Mask of sprites that are enhanced. The enable bits have no effect unless
+   the extra regs are activated (sprite_enh in vicii.v). */
+uint8_t vicii_sprite_enh(void)
+{
+    return extra_regs_activated ? sprite_enh_en : 0;
+}
+
+/* CPU reset */
+void vicii_sprite_enh_reset(void)
+{
+    sprite_enh_en = 0;
+    memset(sprite_enh_base, 0, sizeof(sprite_enh_base));
+}
+
+/* One byte of plane 1 or 2 for an enhanced sprite. The sprite's 9 bit base
+   plus its legacy sprite pointer (9 bit sum, carry dropped) selects a 128
+   byte block of video memory: plane 1 is the first 64 bytes and plane 2
+   the last 64. Matches hires_addressgen.v. */
+uint8_t vicii_sprite_plane_fetch(int sprite, int plane, uint8_t pointer,
+                                 uint8_t mc)
+{
+    unsigned int blk = (sprite_enh_base[sprite & 7] + pointer) & 0x1ff;
+
+    return extraMem[(blk << 7) + (plane == 2 ? 0x40 : 0) + (mc & 0x3f)];
+}
+
 static void overlay_write(int idx, uint8_t value)
 {
+    if (idx == VICII_SPRITE_ENH_REG) {
+        if (extra_regs_activated) {
+            sprite_enh_en = value;
+        }
+        return;
+    }
+    if (idx >= VICII_SPRITE_ENH_BASE0_REG
+        && idx <= VICII_SPRITE_ENH_BASE7_REG) {
+        if (extra_regs_activated) {
+            int n = idx - VICII_SPRITE_ENH_BASE0_REG;
+            sprite_enh_base[n] = (sprite_enh_base[n] & 0x100) | value;
+        }
+        return;
+    }
+    if (idx == VICII_SPRITE_ENH_BASE_MSB_REG) {
+        if (extra_regs_activated) {
+            int n;
+            for (n = 0; n < 8; n++) {
+                sprite_enh_base[n] = (sprite_enh_base[n] & 0xff)
+                                     | (((value >> n) & 1) << 8);
+            }
+        }
+        return;
+    }
     if (coproc_is_reg(idx)) {
         vicii_coproc_write_reg(idx, value);
         return;
@@ -182,6 +250,21 @@ static void overlay_write(int idx, uint8_t value)
 
 static uint8_t overlay_read(int idx)
 {
+    if (idx == VICII_SPRITE_ENH_REG) {
+        return sprite_enh_en;
+    }
+    if (idx >= VICII_SPRITE_ENH_BASE0_REG
+        && idx <= VICII_SPRITE_ENH_BASE7_REG) {
+        return sprite_enh_base[idx - VICII_SPRITE_ENH_BASE0_REG] & 0xff;
+    }
+    if (idx == VICII_SPRITE_ENH_BASE_MSB_REG) {
+        uint8_t v = 0;
+        int n;
+        for (n = 0; n < 8; n++) {
+            v |= ((sprite_enh_base[n] >> 8) & 1) << n;
+        }
+        return v;
+    }
     if (coproc_is_reg(idx)) {
         return vicii_coproc_read_reg(idx);
     }

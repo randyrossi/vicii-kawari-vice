@@ -61,6 +61,10 @@
 #define COL_D02C     0x2c
 #define COL_D02D     0x2d
 #define COL_D02E     0x2e
+/* Kawari enhanced sprite pixel: COL_ENH_SPRITE | sprite << 3 | value (1-7).
+   Resolved through the sprite's color register and the extended palettes
+   at the same point the color registers are resolved. */
+#define COL_ENH_SPRITE 0x40
 
 static uint8_t hires_pixel_data_latched = 0;
 static uint16_t hires2_pixel_data_latched = 0;
@@ -120,6 +124,17 @@ static uint8_t sprite_halt_bits = 0;
 /* sbuf shift registers */
 static uint32_t sbuf_reg[8];
 static uint8_t sbuf_pixel_reg[8];
+/* Kawari enhanced sprites. Matches sprites.v: sbuf_reg of a sprite fetched
+   as enhanced holds plane 0 | plane 1 | plane 2, so a set bit is an opaque
+   pixel and the legacy shifter, priority and collision logic is unchanged.
+   The planes themselves are only used to look up the 3 bit value of a
+   pixel. The RTL keeps them in a ram indexed by a pixel counter. Here they
+   are shifted along with sbuf_reg, which gives the same value.
+   sbuf_idx_reg is the value of the pixel in sbuf_pixel_reg. */
+static uint32_t sbuf_plane0_reg[8];
+static uint32_t sbuf_plane1_reg[8];
+static uint32_t sbuf_plane2_reg[8];
+static uint8_t sbuf_idx_reg[8];
 static uint8_t sbuf_expx_flops;
 static uint8_t sbuf_mc_flops;
 
@@ -589,11 +604,20 @@ static DRAW_INLINE void draw_sprites(int i)
                             /* fetch 1 bit and make it 0 or 2 */
                             sbuf_pixel_reg[s] = (uint8_t)(((sbuf_reg[s] >> 23) & 0x01 ) << 1);
                         }
+                        /* 3 bit value of the pixel being shifted out. Only
+                           used if the sprite is shown as enhanced. */
+                        sbuf_idx_reg[s] = (uint8_t)(
+                            (((sbuf_plane2_reg[s] >> 23) & 0x01) << 2) |
+                            (((sbuf_plane1_reg[s] >> 23) & 0x01) << 1) |
+                            ((sbuf_plane0_reg[s] >> 23) & 0x01));
                     }
 
                     /* shift the sprite buffer and handle expansion flags */
                     if (sbuf_expx_flops & m) {
                         sbuf_reg[s] <<= 1;
+                        sbuf_plane0_reg[s] = (sbuf_plane0_reg[s] << 1) & 0xffffff;
+                        sbuf_plane1_reg[s] = (sbuf_plane1_reg[s] << 1) & 0xffffff;
+                        sbuf_plane2_reg[s] = (sbuf_plane2_reg[s] << 1) & 0xffffff;
                     }
                     if (sprite_expx_bits & m) {
                         sbuf_expx_flops ^= m;
@@ -628,6 +652,17 @@ static DRAW_INLINE void draw_sprites(int i)
                     kawari_render_buffer[i*2+1] = COL_D025;
                     break;
                 case 2:
+                    /* Shown as enhanced if the sprite's SPRITE_ENH bit
+                       is set and its multicolor bit is clear now. An
+                       opaque enhanced pixel never has the value 0. */
+                    if (sbuf_idx_reg[as] && (vicii_sprite_enh() & (1 << as))
+                        && !(sprite_mc_bits & (1 << as))) {
+                        uint8_t c = COL_ENH_SPRITE | (as << 3) | sbuf_idx_reg[as];
+                        render_buffer[i] = c;
+                        kawari_render_buffer[i*2] = c;
+                        kawari_render_buffer[i*2+1] = c;
+                        break;
+                    }
                     render_buffer[i] = COL_D027 + as;
                     kawari_render_buffer[i*2] = COL_D027 + as;
                     kawari_render_buffer[i*2+1] = COL_D027 + as;
@@ -681,6 +716,9 @@ static DRAW_INLINE void update_sprite_data(unsigned int cycle_flags)
     if (cycle_is_sprite_dma1_dma2(cycle_flags)) {
         int s = cycle_get_sprite_num(cycle_flags);
         sbuf_reg[s] = vicii.sprite[s].data;
+        sbuf_plane0_reg[s] = vicii.sprite[s].plane0;
+        sbuf_plane1_reg[s] = vicii.sprite[s].plane1;
+        sbuf_plane2_reg[s] = vicii.sprite[s].plane2;
     }
 }
 
@@ -813,6 +851,21 @@ static DRAW_INLINE void draw_border8(void)
  *
  ******/
 
+/* Resolve a render buffer value to a color index. For a Kawari enhanced
+   sprite pixel, the low 3 bits of the sprite's color register select the
+   starting palette p and the pixel value v (1-7) selects one of the 8
+   extended palette entries starting there: flat entry {p + v[2], v[1:0]},
+   wrapping at 32. Matches pixel_sequencer.v. */
+static DRAW_INLINE uint8_t resolve_color(uint8_t c)
+{
+    if (c & COL_ENH_SPRITE) {
+        int v = c & 0x07;
+        int p = cregs[COL_D027 + ((c >> 3) & 0x07)] & 0x07;
+        return vicii_extended_palette((p + (v >> 2)) & 0x07, v & 0x03);
+    }
+    return cregs[c];
+}
+
 /* used by draw_colors8() */
 static DRAW_INLINE void update_cregs(void)
 {
@@ -827,7 +880,7 @@ static DRAW_INLINE void draw_colors_6569(int offs, int i)
 
     /* resolve any unresolved colors */
     lookup_index = (i + 1) & 0x07;
-    pixel_buffer[lookup_index] = cregs[pixel_buffer[lookup_index]];
+    pixel_buffer[lookup_index] = resolve_color(pixel_buffer[lookup_index]);
 
     /* draw pixel to buffer */
     // Doubled up for kawari
@@ -848,7 +901,7 @@ static DRAW_INLINE void draw_colors_8565(int offs, int i)
     if (i == 0 && pixel_buffer[lookup_index] == last_color_reg) {
         pixel_buffer[lookup_index] = 0x0f;
     } else {
-        pixel_buffer[lookup_index] = cregs[pixel_buffer[lookup_index]];
+        pixel_buffer[lookup_index] = resolve_color(pixel_buffer[lookup_index]);
     }
 
     /* draw pixel to buffer */
@@ -865,7 +918,7 @@ static DRAW_INLINE void draw_colors_6569_kawari(int offs, int i)
 
     /* resolve any unresolved colors */
     lookup_index = (i + 1) & 0x0f;
-    kawari_pixel_buffer[lookup_index] = cregs[kawari_pixel_buffer[lookup_index]];
+    kawari_pixel_buffer[lookup_index] = resolve_color(kawari_pixel_buffer[lookup_index]);
 
     /* draw pixel to buffer */
     vicii.dbuf[offs + i] = kawari_pixel_buffer[i];
@@ -880,7 +933,7 @@ static DRAW_INLINE void draw_colors_8565_kawari(int offs, int i)
     lookup_index = i;
     /* resolve any unresolved colors */
 
-    kawari_pixel_buffer[lookup_index] = cregs[kawari_pixel_buffer[lookup_index]];
+    kawari_pixel_buffer[lookup_index] = resolve_color(kawari_pixel_buffer[lookup_index]);
 
     /* draw pixel to buffer */
     vicii.dbuf[offs + i] = kawari_pixel_buffer[i];

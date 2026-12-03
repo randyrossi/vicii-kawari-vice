@@ -307,6 +307,7 @@ void vicii_reset(void)
     raster_reset(&vicii.raster);
 
     vicii_coproc_reset();
+    vicii_sprite_enh_reset();
 
     vicii.raster_line = 0;
     vicii.raster_cycle = 6;
@@ -464,7 +465,7 @@ void vicii_powerup(void)
     overlayMem[0x92] = 'M';
     overlayMem[0x93] = '\0';
     overlayMem[0x87] = 1+2+8+64+128; // TODO define these properly
-    overlayMem[0x88] = 1; // TODO define these properly
+    overlayMem[0x88] = 1+2; // co-processor, enhanced sprites
     // TODO Other flags and read-only stuff should go here
 
     // Install colors now

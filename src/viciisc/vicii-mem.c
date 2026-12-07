@@ -591,7 +591,7 @@ static void vicii_custom(uint8_t value) {
        switch (value) {
         case 0:
           fp = fopen(
-              "/shared/Vivado/vicii-kawari/games/him/assets/assets.bin","r");
+              "/shared/Vivado/vicii-kawari/games/him/assets/assets.bin","rb");
           if (fp != NULL) {
              for (int ii=0;ii<32000;ii++) extraMem[0x8000+ii] = fgetc(fp);
              fclose(fp);
@@ -599,7 +599,7 @@ static void vicii_custom(uint8_t value) {
           break;
         case 1:
           fp = fopen(
-              "/shared/Vivado/vicii-kawari/games/him/title.bin","r");
+              "/shared/Vivado/vicii-kawari/games/him/title.bin","rb");
           if (fp != NULL) {
              for (int ii=0;ii<16384;ii++) extraMem[0x0000+ii] = fgetc(fp);
              fclose(fp);
@@ -1469,7 +1469,7 @@ void do_flash(void) {
           flash_byte_count++;
           if (flash_byte_count == 4096) { // assume efinix
              // Read the whole page at once
-             FILE *fp = fopen(fpga_flash_file_name,"r");
+             FILE *fp = fopen(fpga_flash_file_name,"rb");
              fseek(fp, flash_bulk_flash_addr, SEEK_SET);
              fread(&flash_page[0], 4096, 1, fp);
              fclose(fp);
@@ -1778,7 +1778,7 @@ static void handle_eeprom_save(int reg, int value) {
 
        // Save to flash
        // TODO: Use seek and write a single byte
-       FILE *fp = fopen(flash_file_name,"w");
+       FILE *fp = fopen(flash_file_name,"wb");
        if (fp != NULL) {
           for (int n=0;n<256;n++) {
               fprintf(fp,"%c", overlayMem[n]);

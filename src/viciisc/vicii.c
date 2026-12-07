@@ -415,9 +415,21 @@ void vicii_powerup(void)
 
     vicii.hires_allow_badlines = 1;
 
-    FILE *fp = fopen(cfgFlashName,"r");
+    FILE *fp = fopen(cfgFlashName,"rb");
+    if (fp != NULL) {
+        // Older Windows builds wrote this file in text mode, which made it
+        // longer than 256 bytes and shifted the settings. Start again from
+        // the defaults if it is not exactly 256 bytes.
+        if (fseek(fp, 0, SEEK_END) != 0 || ftell(fp) != 256) {
+            printf ("%s is damaged, recreating it\n", cfgFlashName);
+            fclose(fp);
+            fp = NULL;
+        } else {
+            rewind(fp);
+        }
+    }
     if (fp == NULL) {
-        fp = fopen(cfgFlashName,"w");
+        fp = fopen(cfgFlashName,"wb");
         if (fp == NULL) {
             printf ("Can't create %s\n", cfgFlashName);
             exit(-1);
@@ -427,7 +439,7 @@ void vicii_powerup(void)
         for (int i=0;i<256;i++) { fputc(defaultFlash[i], fp); }
         fclose(fp);
 
-        fp = fopen(cfgFlashName,"r");
+        fp = fopen(cfgFlashName,"rb");
         if (fp == NULL) {
             printf ("Can't create %s\n", cfgFlashName);
             exit(-1);
@@ -444,9 +456,9 @@ void vicii_powerup(void)
     fclose(fp);
 
     // Now FPGA flash
-    fp = fopen(fpgaFlashName,"r");
+    fp = fopen(fpgaFlashName,"rb");
     if (fp == NULL) {
-        fp = fopen(fpgaFlashName,"w");
+        fp = fopen(fpgaFlashName,"wb");
         if (fp == NULL) {
             printf ("Can't create %s\n", fpgaFlashName);
             exit(-1);

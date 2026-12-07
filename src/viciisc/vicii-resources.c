@@ -125,6 +125,33 @@ static const struct vicii_model_info_s vicii_info[] = {
     { MACHINE_SYNC_PALN, 1 }
 };
 
+/* Kawari: the gamma at which the palette is shown unchanged depends on the
+   video standard (VICE uses 2.8 for PAL, 2.2 for NTSC). Make it the
+   default for the selected model, and move a gamma still at the other
+   standard's neutral value along with it. */
+#define KAWARI_GAMMA_PAL  2800
+#define KAWARI_GAMMA_NTSC 2200
+
+static void kawari_follow_neutral_gamma(int model)
+{
+    int target, other, cur;
+
+    if (vicii_info[model].video == MACHINE_SYNC_NTSC
+        || vicii_info[model].video == MACHINE_SYNC_NTSCOLD) {
+        target = KAWARI_GAMMA_NTSC;
+        other = KAWARI_GAMMA_PAL;
+    } else {
+        target = KAWARI_GAMMA_PAL;
+        other = KAWARI_GAMMA_NTSC;
+    }
+    if (resources_set_default_int("VICIIColorGamma", target) < 0) {
+        return;
+    }
+    if (resources_get_int("VICIIColorGamma", &cur) == 0 && cur == other) {
+        resources_set_int("VICIIColorGamma", target);
+    }
+}
+
 static int set_model(int model, void *param)
 {
     int old;
@@ -148,6 +175,7 @@ static int set_model(int model, void *param)
     if (model != old) {
         vicii_chip_model_init();
         resources_set_int("MachineVideoStandard", vicii_info[model].video);
+        kawari_follow_neutral_gamma(model);
     }
 
     return 0;
@@ -178,6 +206,28 @@ static resource_int_t resources_int2[] =
     RESOURCE_INT_LIST_END
 };
 
+static int kawari_set_neutral_color_defaults(void)
+{
+    static const struct {
+        const char *name;
+        int value;
+    } neutral[] = {
+        { "VICIIColorSaturation", 1000 },
+        { "VICIIColorContrast", 1000 },
+        { "VICIIColorBrightness", 1000 },
+        { "VICIIColorGamma", KAWARI_GAMMA_PAL },
+    };
+    size_t i;
+
+    for (i = 0; i < sizeof neutral / sizeof neutral[0]; i++) {
+        if (resources_set_default_int(neutral[i].name, neutral[i].value) < 0
+            || resources_set_int(neutral[i].name, neutral[i].value) < 0) {
+            return -1;
+        }
+    }
+    return 0;
+}
+
 int vicii_resources_init(void)
 {
     video_chip_cap.dsize_allowed = ARCHDEP_VICII_DSIZE;
@@ -207,9 +257,23 @@ int vicii_resources_init(void)
         return -1;
     }
 
+    /* Kawari: the palette holds the exact RGB values the device outputs.
+       The VIC-II defaults (125% saturation and contrast, gamma 2.2) are
+       tuned for VICE's own C64 palettes and would show every Kawari colour
+       brighter and more saturated than the program set it; fully
+       saturated colours then also overflow the CRT colour tables
+       ("cbcr vector too long"). Default to neutral settings instead:
+       100% saturation, contrast and brightness, and the gamma at which the
+       screen shows the programmed RGB values (2.8 for PAL, 2.2 for NTSC,
+       see kawari_follow_neutral_gamma()). */
+    if (kawari_set_neutral_color_defaults() < 0) {
+        return -1;
+    }
+
     if (resources_register_int(resources_int2) < 0) {
         return -1;
     }
+    kawari_follow_neutral_gamma(vicii_resources.model);
     return resources_register_int(resources_int);
 }
 

@@ -125,6 +125,33 @@ static const struct vicii_model_info_s vicii_info[] = {
     { MACHINE_SYNC_PALN, 1 }
 };
 
+/* Kawari: the gamma at which the palette is shown unchanged depends on the
+   video standard (VICE uses 2.8 for PAL, 2.2 for NTSC). Make it the
+   default for the selected model, and move a gamma still at the other
+   standard's neutral value along with it. */
+#define KAWARI_GAMMA_PAL  2800
+#define KAWARI_GAMMA_NTSC 2200
+
+static void kawari_follow_neutral_gamma(int model)
+{
+    int target, other, cur;
+
+    if (vicii_info[model].video == MACHINE_SYNC_NTSC
+        || vicii_info[model].video == MACHINE_SYNC_NTSCOLD) {
+        target = KAWARI_GAMMA_NTSC;
+        other = KAWARI_GAMMA_PAL;
+    } else {
+        target = KAWARI_GAMMA_PAL;
+        other = KAWARI_GAMMA_NTSC;
+    }
+    if (resources_set_default_int("VICIIColorGamma", target) < 0) {
+        return;
+    }
+    if (resources_get_int("VICIIColorGamma", &cur) == 0 && cur == other) {
+        resources_set_int("VICIIColorGamma", target);
+    }
+}
+
 static int set_model(int model, void *param)
 {
     int old;
@@ -148,6 +175,7 @@ static int set_model(int model, void *param)
     if (model != old) {
         vicii_chip_model_init();
         resources_set_int("MachineVideoStandard", vicii_info[model].video);
+        kawari_follow_neutral_gamma(model);
     }
 
     return 0;
@@ -187,7 +215,7 @@ static int kawari_set_neutral_color_defaults(void)
         { "VICIIColorSaturation", 1000 },
         { "VICIIColorContrast", 1000 },
         { "VICIIColorBrightness", 1000 },
-        { "VICIIColorGamma", 2800 },
+        { "VICIIColorGamma", KAWARI_GAMMA_PAL },
     };
     size_t i;
 
@@ -235,8 +263,9 @@ int vicii_resources_init(void)
        brighter and more saturated than the program set it; fully
        saturated colours then also overflow the CRT colour tables
        ("cbcr vector too long"). Default to neutral settings instead:
-       100% saturation, contrast and brightness, and the PAL gamma of 2.8,
-       at which the screen shows the programmed RGB values. */
+       100% saturation, contrast and brightness, and the gamma at which the
+       screen shows the programmed RGB values (2.8 for PAL, 2.2 for NTSC,
+       see kawari_follow_neutral_gamma()). */
     if (kawari_set_neutral_color_defaults() < 0) {
         return -1;
     }
@@ -244,6 +273,7 @@ int vicii_resources_init(void)
     if (resources_register_int(resources_int2) < 0) {
         return -1;
     }
+    kawari_follow_neutral_gamma(vicii_resources.model);
     return resources_register_int(resources_int);
 }
 

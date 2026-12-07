@@ -178,6 +178,28 @@ static resource_int_t resources_int2[] =
     RESOURCE_INT_LIST_END
 };
 
+static int kawari_set_neutral_color_defaults(void)
+{
+    static const struct {
+        const char *name;
+        int value;
+    } neutral[] = {
+        { "VICIIColorSaturation", 1000 },
+        { "VICIIColorContrast", 1000 },
+        { "VICIIColorBrightness", 1000 },
+        { "VICIIColorGamma", 2800 },
+    };
+    size_t i;
+
+    for (i = 0; i < sizeof neutral / sizeof neutral[0]; i++) {
+        if (resources_set_default_int(neutral[i].name, neutral[i].value) < 0
+            || resources_set_int(neutral[i].name, neutral[i].value) < 0) {
+            return -1;
+        }
+    }
+    return 0;
+}
+
 int vicii_resources_init(void)
 {
     video_chip_cap.dsize_allowed = ARCHDEP_VICII_DSIZE;
@@ -204,6 +226,18 @@ int vicii_resources_init(void)
     }
 
     if (raster_resources_chip_init("VICII", &vicii.raster, &video_chip_cap) < 0) {
+        return -1;
+    }
+
+    /* Kawari: the palette holds the exact RGB values the device outputs.
+       The VIC-II defaults (125% saturation and contrast, gamma 2.2) are
+       tuned for VICE's own C64 palettes and would show every Kawari colour
+       brighter and more saturated than the program set it; fully
+       saturated colours then also overflow the CRT colour tables
+       ("cbcr vector too long"). Default to neutral settings instead:
+       100% saturation, contrast and brightness, and the PAL gamma of 2.8,
+       at which the screen shows the programmed RGB values. */
+    if (kawari_set_neutral_color_defaults() < 0) {
         return -1;
     }
 

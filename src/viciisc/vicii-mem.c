@@ -581,28 +581,118 @@ inline static void sprite_color_store(uint16_t addr, uint8_t value)
     color_reg_store(addr, value);
 }
 
-// Need to cheat a bit here
 extern CLOCK maincpu_clk;
-CLOCK last_auto = 0;
-// Kawawri: Handle auto increment rules for two pointer regs
-static void autoincdec(int fl, int reg)
-{
-    if (maincpu_clk - last_auto < 2)
-       return;
 
-    last_auto = maincpu_clk;
+/* Kawari: auto increment/decrement of the two port pointers.
+
+   This follows the HDL (registers_common.vi / registers_ram.vi), where the
+   pointer does not move at the access itself. An access of a value register
+   ($d03b or $d03e) raises a flag and the pointer is stepped once, a little
+   later, at a check that runs at the end of every cycle:
+
+     - a write is checked at the end of its own cycle, so the next cycle
+       sees the stepped pointer
+     - a read is checked at the end of the cycle after it, so an access in
+       the very next cycle still sees the old pointer
+     - a check steps the pointer once however many flags are up. A read
+       followed directly by a write (the dummy read of sta (zp),y, or a
+       read-modify-write instruction) is therefore one step, and the write
+       lands on the address the read used.
+     - the check steps the port that was accessed last, using the function
+       bits of $d03f as they are at the time of the check
+
+   Only block ram backed locations raise the flag: video memory and, with
+   the overlay on, the RGB palette (0x40-0x7f) and the luma/phase/amplitude
+   registers (0xa0-0xcf). The other overlay registers never move the
+   pointer.
+
+   The checks are applied lazily. Each access records when its check is due
+   and autoinc_settle() applies whatever has come due before the next access
+   of a Kawari register is handled. */
+
+#define AUTOINC_MAX_PENDING 2
+
+static CLOCK autoinc_due[AUTOINC_MAX_PENDING];
+static int autoinc_num_pending = 0;
+static int autoinc_port_selector = 0; /* 0 = port 1 ($d039), 1 = port 2 */
+
+static void autoinc_step(void)
+{
+    int reg = autoinc_port_selector ? 0x3c : 0x39;
+    int fl = autoinc_port_selector ? (extraRegs[0x3f] >> 2) & 3
+                                   : extraRegs[0x3f] & 3;
+
     if (fl == 1) {
-           extraRegs[reg] = (extraRegs[reg] + 1) & 0xff;
-           if (extraRegs[reg] == 0) {
-                   extraRegs[reg+1] = (extraRegs[reg+1] + 1) & 0xff;
-           }
+        extraRegs[reg] = (extraRegs[reg] + 1) & 0xff;
+        if (extraRegs[reg] == 0x00) {
+            extraRegs[reg + 1] = (extraRegs[reg + 1] + 1) & 0xff;
+        }
+    } else if (fl == 2) {
+        extraRegs[reg] = (extraRegs[reg] - 1) & 0xff;
+        if (extraRegs[reg] == 0xff) {
+            extraRegs[reg + 1] = (extraRegs[reg + 1] - 1) & 0xff;
+        }
     }
-    else if (fl == 2) {
-           extraRegs[reg] = (extraRegs[reg] - 1) & 0xff;
-           if (extraRegs[reg] == 0) {
-                   extraRegs[reg+1] = (extraRegs[reg+1] - 1) & 0xff;
-           }
+}
+
+/* Apply every check that came due before the current cycle. Call this
+   before handling any access of a Kawari register. */
+static void autoinc_settle(void)
+{
+    int i, n = 0;
+
+    if (autoinc_num_pending == 0) {
+        return;
     }
+
+    /* Entries are in ascending order of due time. A due time far in the
+       future means the cpu clock was rebased; treat it as due. */
+    for (i = 0; i < autoinc_num_pending; i++) {
+        if (autoinc_due[i] < maincpu_clk
+            || autoinc_due[i] > maincpu_clk + AUTOINC_MAX_PENDING) {
+            autoinc_step();
+        } else {
+            autoinc_due[n++] = autoinc_due[i];
+        }
+    }
+    autoinc_num_pending = n;
+}
+
+static void autoinc_schedule(CLOCK due)
+{
+    int i;
+
+    for (i = 0; i < autoinc_num_pending; i++) {
+        if (autoinc_due[i] == due) {
+            return; /* one step per check */
+        }
+    }
+    if (autoinc_num_pending < AUTOINC_MAX_PENDING) {
+        autoinc_due[autoinc_num_pending++] = due;
+    }
+}
+
+/* Does an access through a port at this overlay address raise the auto
+   inc/dec flag? */
+static int autoinc_overlay_reg(int idx)
+{
+    return (idx >= 0x40 && idx <= 0x7f) || (idx >= 0xa0 && idx <= 0xcf);
+}
+
+/* Note an access of a value register. port is 0 for $d03b, 1 for $d03e.
+   moves is 0 if the location accessed does not raise the flag. */
+static void autoinc_access(int port, int is_write, int moves)
+{
+    autoinc_port_selector = port;
+    if (moves) {
+        autoinc_schedule(is_write ? maincpu_clk : maincpu_clk + 1);
+    }
+}
+
+void vicii_autoinc_reset(void)
+{
+    autoinc_num_pending = 0;
+    autoinc_port_selector = 0;
 }
 
 
@@ -702,6 +792,10 @@ void vicii_store(uint16_t addr, uint8_t value)
     addr &= 0x3f;
 
     vicii.last_bus_phi2 = value;
+
+    if (addr >= 0x2f) {
+        autoinc_settle();
+    }
 
     VICII_DEBUG_REGISTER(("WRITE $D0%02X at cycle %d of current_line $%04X",
                           addr, vicii.raster_cycle, vicii.raster_line));
@@ -973,11 +1067,12 @@ void vicii_store(uint16_t addr, uint8_t value)
               } else {
                  if (extraRegs[0x3F] & 32) {
                     overlay_write(extraRegs[0x39], value);
-                    autoincdec(fl, 0x39);
+                    autoinc_access(0, 1,
+                                   autoinc_overlay_reg(extraRegs[0x39]));
                  } else {
                     tmpaddr = extraRegs[0x39]+extraRegs[0x3a]*256+                                                   extraRegs[0x35];
                     write_vram(tmpaddr, value);
-                    autoincdec(fl, 0x39);
+                    autoinc_access(0, 1, 1);
                  }
               }
             }
@@ -996,13 +1091,13 @@ void vicii_store(uint16_t addr, uint8_t value)
             if (extra_regs_activated) {
               if (extraRegs[0x3F] & 32) {
                  overlay_write(extraRegs[0x3c], value);
+                 autoinc_access(1, 1, autoinc_overlay_reg(extraRegs[0x3c]));
               } else {
                  tmpaddr = extraRegs[0x3c]+
                     extraRegs[0x3d]*256+extraRegs[0x36];
                  write_vram(tmpaddr, value);
+                 autoinc_access(1, 1, 1);
               }
-              fl = (extraRegs[0x3f] & 0b1100) >> 2;
-              autoincdec(fl, 0x3c);
             }
             break;
         case 0x3f:                /* $D03F: Unused */
@@ -1139,10 +1234,13 @@ inline static uint8_t d01f_read(void)
 /* Read a value from a VIC-II register.  */
 uint8_t vicii_read(uint16_t addr)
 {
-    int fl;
     uint16_t tmpaddr;
     uint8_t value;
     addr &= 0x3f;
+
+    if (addr >= 0x2f) {
+        autoinc_settle();
+    }
 
     VICII_DEBUG_REGISTER(("READ $D0%02X at cycle %d of current_line $%04X:",
                           addr, vicii.raster_cycle, vicii.raster_line));
@@ -1371,12 +1469,12 @@ uint8_t vicii_read(uint16_t addr)
             if (extra_regs_activated) {
                if (extraRegs[0x3F] & 32) {
                   value = overlay_read(extraRegs[0x39]);
+                  autoinc_access(0, 0, autoinc_overlay_reg(extraRegs[0x39]));
                } else {
                   value = read_vram(extraRegs[0x39]+
                     extraRegs[0x3a]*256+extraRegs[0x35]);
+                  autoinc_access(0, 0, 1);
                }
-               fl = (extraRegs[0x3f] & 0b11);
-               autoincdec(fl, 0x39);
             }
             else
                value = 0xff;
@@ -1397,13 +1495,13 @@ uint8_t vicii_read(uint16_t addr)
             if (extra_regs_activated) {
                if (extraRegs[0x3F] & 32) {
                   value = overlay_read(extraRegs[0x3c]);
+                  autoinc_access(1, 0, autoinc_overlay_reg(extraRegs[0x3c]));
                } else {
                   tmpaddr = extraRegs[0x3c]+
                     extraRegs[0x3d]*256+extraRegs[0x36];
                   value = read_vram(tmpaddr);
+                  autoinc_access(1, 0, 1);
                }
-               fl = (extraRegs[0x3f] & 0b1100) >> 2;
-               autoincdec(fl, 0x3c);
             }
             else
                 value = 0xff;

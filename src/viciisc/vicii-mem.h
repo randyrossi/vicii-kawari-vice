@@ -40,6 +40,7 @@ extern int vicii_enhanced_mc_char(void);
 extern uint8_t vicii_extended_palette(int palette, int entry);
 extern uint8_t vicii_sprite_enh(void);
 extern void vicii_sprite_enh_reset(void);
+extern void vicii_autoinc_reset(void);
 extern uint8_t vicii_sprite_plane_fetch(int sprite, int plane, uint8_t pointer,
                                         uint8_t mc);
 

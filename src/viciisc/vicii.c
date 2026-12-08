@@ -308,6 +308,7 @@ void vicii_reset(void)
 
     vicii_coproc_reset();
     vicii_sprite_enh_reset();
+    vicii_autoinc_reset();
 
     vicii.raster_line = 0;
     vicii.raster_cycle = 6;

@@ -723,6 +723,10 @@ void kawari_set_amplitude(int index, int value) {
         ((float)value / 50.0f) * 255.0;
 }
 
+void kawari_set_composite(int composite) {
+    kawari_palette.type = composite ? CBM_PALETTE_YUV : CBM_PALETTE_RGB;
+}
+
 int kawari_is_composite(void) {
     return kawari_palette.type == CBM_PALETTE_YUV;
 }

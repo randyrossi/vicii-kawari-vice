@@ -18,3 +18,9 @@ These additions are supported:
 ## Caveats
 
 I make no guarantees on performance.  The extra hires display is always rendered whether it is visible or not (like the real device) and that likely takes more CPU.  So don't expect this to perform as well as the non-extended version.
+
+## Color
+
+The emulator can support either RGB or YUV color schemes but not both at the same time.  Test analog/digital color schemes using:
+
+      -VICIIkawaricolor <rgb|yuv>

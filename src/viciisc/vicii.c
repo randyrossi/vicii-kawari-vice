@@ -350,6 +350,11 @@ void vicii_reset_registers(void)
 /* This /should/ put the VIC-II in the same state as after a powerup, if
    `reset_vicii()' is called afterwards.  But FIXME, as we are not really
    emulating everything correctly here; just $D011.  */
+/* Set when the flash image has been loaded into overlayMem */
+static int kawari_flash_loaded = 0;
+
+static void kawari_install_colors(void);
+
 void vicii_powerup(void)
 {
     memset(vicii.regs, 0, sizeof(vicii.regs));
@@ -465,16 +470,53 @@ void vicii_powerup(void)
     overlayMem[0x91] = 'I';
     overlayMem[0x92] = 'M';
     overlayMem[0x93] = '\0';
-    overlayMem[0x87] = 1+2+8+64+128; // TODO define these properly
-    overlayMem[0x88] = 1+2; // co-processor, enhanced sprites
+    kawari_flash_loaded = 1;
+    vicii_kawari_set_capabilities();
     // TODO Other flags and read-only stuff should go here
 
     // Install colors now
+    kawari_install_colors();
+}
+
+/* Install the colors for the active color mode from the registers.
+   handle_color_change ignores registers of the inactive mode. */
+static void kawari_install_colors(void)
+{
     for (int i=0x40;i<0x80;i++) {
        handle_color_change(i,overlayMem[i]);
     }
     for (int i=0xa0;i<0xd0;i++) {
        handle_color_change(i,overlayMem[i]);
+    }
+}
+
+void vicii_kawari_set_capabilities(void)
+{
+    uint8_t lo = (1 << CAP_PERSIST_BIT) | (1 << CAP_HIRES_BIT);
+
+    if (kawari_is_composite()) {
+        /* YUV : luma/chroma with configurable lumas */
+        lo |= (1 << CAP_COMP_BIT) | (1 << CAP_CONFIG_LUMA_BIT);
+    } else {
+        /* RGB : analog RGB + DVI with configurable RGB */
+        lo |= (1 << CAP_RGB_BIT) | (1 << CAP_DVI_BIT) |
+              (1 << CAP_CONFIG_RGB_BIT);
+    }
+
+    overlayMem[EXT_REG_CAP_LO] = lo;
+    overlayMem[EXT_REG_CAP_HI] = (1 << CAP_COPROC_BIT) |
+                                 (1 << CAP_ENH_SPRITES_BIT);
+}
+
+void vicii_kawari_set_color_mode(int yuv)
+{
+    kawari_set_composite(yuv);
+
+    /* Before the flash is loaded there is nothing to update yet. The
+       flash load picks up the mode. */
+    if (kawari_flash_loaded) {
+        vicii_kawari_set_capabilities();
+        kawari_install_colors();
     }
 }
 

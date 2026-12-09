@@ -34,6 +34,32 @@ extern unsigned char extraRegs[64];
 extern unsigned char extraMem[65536];
 extern unsigned char overlayMem[256];
 
+/* Kawari capability registers and bits. These must match
+   EXT_REG_CAP_* and CAP_*_BIT in the Kawari hdl/common.vh. */
+#define EXT_REG_CAP_LO          0x87
+#define EXT_REG_CAP_HI          0x88
+
+/* CAP_LO */
+#define CAP_RGB_BIT             0
+#define CAP_DVI_BIT             1
+#define CAP_COMP_BIT            2
+#define CAP_CONFIG_RGB_BIT      3
+#define CAP_CONFIG_LUMA_BIT     4
+#define CAP_RESERVED            5 /* unused */
+#define CAP_PERSIST_BIT         6
+#define CAP_HIRES_BIT           7
+
+/* CAP_HI */
+#define CAP_COPROC_BIT          0
+#define CAP_ENH_SPRITES_BIT     1
+
+/* Set the capability registers according to the selected
+   color mode (RGB or YUV) */
+extern void vicii_kawari_set_capabilities(void);
+
+/* Select Kawari color mode: 0 = RGB, 1 = YUV (luma/chroma) */
+extern void vicii_kawari_set_color_mode(int yuv);
+
 /* Nonzero while a DMA, fill, copy or blitter owns video RAM port A. */
 extern int vicii_legacy_busy(void);
 extern int vicii_enhanced_mc_char(void);

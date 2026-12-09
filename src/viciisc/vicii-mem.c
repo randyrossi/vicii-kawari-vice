@@ -752,38 +752,6 @@ static void handle_dma(int fl, int value) {
    }
 }
 
-static int custom_state = 0;
-static void vicii_custom(uint8_t value) {
-   FILE* fp = NULL;
-   if (custom_state == 0 && value == 128) {
-       custom_state = 1;
-   }
-   else if (custom_state == 1) {
-       custom_state = 0;
-       // LOAD assets.bin file into VMEM 0x8000
-       switch (value) {
-        case 0:
-          fp = fopen(
-              "/shared/Vivado/vicii-kawari/games/him/assets/assets.bin","r");
-          if (fp != NULL) {
-             for (int ii=0;ii<32000;ii++) extraMem[0x8000+ii] = fgetc(fp);
-             fclose(fp);
-          }
-          break;
-        case 1:
-          fp = fopen(
-              "/shared/Vivado/vicii-kawari/games/him/title.bin","r");
-          if (fp != NULL) {
-             for (int ii=0;ii<16384;ii++) extraMem[0x0000+ii] = fgetc(fp);
-             fclose(fp);
-          }
-          break;
-       }
- 
-      
-   }
-}
-
 /* Store a value in a VIC-II register.  */
 void vicii_store(uint16_t addr, uint8_t value)
 {
@@ -1102,17 +1070,14 @@ void vicii_store(uint16_t addr, uint8_t value)
             break;
         case 0x3f:                /* $D03F: Unused */
             if (extra_regs_activated) {
+                // Matches the HDL: bit 7 is not stored and reads back 0,
+                // bit 4 is the read-only eeprom busy flag (never busy
+                // here). Writing bit 7 deactivates the extra registers
+                // until the next VIC2 sequence. The other flags are
+                // still taken from the same write.
+                extraRegs[addr] = value & 0x6f;
                 if (value & 128) {
-                  // For emulator, instead of using this bit to disable
-                  // kawari extensions, we use it as an escape function
-                  // to invoke special hooks to make dev easier. When this
-                  // bit is on, we pass to vicii_custom.
-                  vicii_custom(value);
-                } else {
-                  // Only if custom state is 0 (not escaped) do we set the
-                  // value, otherwise, pass through to custom func.
-                  if (custom_state == 0) extraRegs[addr] = value;
-                  else vicii_custom(value);
+                   extra_regs_activated = 0;
                 }
             } else {
                 if (value == 'V') {

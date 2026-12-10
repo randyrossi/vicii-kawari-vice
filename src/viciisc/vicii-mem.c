@@ -1659,7 +1659,9 @@ void do_dma_xfer(void) {
    unsigned int bank = ~cia2 & 0x3;
    switch (dma_op) {
      case 8:
-       write_vram(copy_dest, mem_bank_read(bank,copy_src + 16384*bank,0));
+       // HDL drives only dma_addr[13:0]; CIA2 supplies the top two bits and
+       // DMA always hits RAM (see addressgen.v).
+       write_vram(copy_dest, mem_ram[(bank << 14) | (copy_src & 0x3fff)]);
        copy_src++; copy_dest++;
        copy_idx++;
        if (copy_idx == copy_num) {
@@ -1671,7 +1673,7 @@ void do_dma_xfer(void) {
        }
        break;
      case 16:
-       mem_bank_write(bank, copy_dest + 16384*bank, read_vram(copy_src), 0);
+       mem_ram[(bank << 14) | (copy_dest & 0x3fff)] = read_vram(copy_src);
        copy_src++; copy_dest++;
        copy_idx++;
        if (copy_idx == copy_num) {
@@ -1807,7 +1809,7 @@ void do_blit(void) {
                      blit_s = (blit_s & 0b1111) << 4;
                   } else {
                      if ((blit_flags & 8) && ( ((blit_s & 0b11000000) >>6) == ((blit_flags & 0b110000) >> 4))) {
-                         blit_o = ((blit_o & 0b111111) << 2) | ((blit_d & 0b11) >> 6); // transp
+                         blit_o = ((blit_o & 0b111111) << 2) | ((blit_d & 0b11000000) >> 6); // transp
                      } else {
                         switch (blit_flags & 0b111) {
                            case 0:

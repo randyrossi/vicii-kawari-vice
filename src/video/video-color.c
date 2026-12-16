@@ -795,6 +795,22 @@ static void video_cbm_palette_to_ycbcr_oddlines(video_resources_t *video_resourc
     float offs = (((float)(video_resources->pal_oddlines_phase)) / (2000.0f / 90.0f)) + (180.0f - 45.0f);
     DBG(("video_cbm_palette_to_ycbcr_oddlines"));
 
+    if (p->type == CBM_PALETTE_RGB) {
+        /* chips that output RGB (like the Kawari VIC-II): the entries hold
+           red, green and blue, not luma, angle and saturation. Convert them
+           like a loaded RGB palette (see video_palette_to_ycbcr_oddlines) */
+        palette_entry_t src;
+        for (i = 0; i < p->num_entries; i++) {
+            src.red = (uint8_t)p->entries[i].luminance;
+            src.green = (uint8_t)p->entries[i].angle;
+            src.blue = (uint8_t)p->entries[i].saturation;
+            video_convert_rgb_to_renderer(&src, &ycbcr->entries[i], video);
+            ycbcr->entries[i].cr = -ycbcr->entries[i].cr;
+            ycbcr->entries[i].cb = -ycbcr->entries[i].cb;
+        }
+        return;
+    }
+
     for (i = 0; i < p->num_entries; i++) {
         if ((p->entries_even != NULL) && (p->entries_odd != NULL)) {
             /* we have seperate palettes for odd and even lines */

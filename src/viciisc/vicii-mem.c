@@ -1110,6 +1110,10 @@ void vicii_store(uint16_t addr, uint8_t value)
                 extraRegs[addr] = value & 0x6f;
                 if (value & 128) {
                    extra_regs_activated = 0;
+                   /* As in the HDL (vicii.v): enhanced sprites go away
+                      with the extensions and must be enabled again after
+                      the next activation. The bases are kept. */
+                   sprite_enh_en = 0;
                 }
             } else {
                 if (value == 'V') {

@@ -119,6 +119,21 @@ static int set_vicii_model(const char *param, void *extra_param)
     return resources_set_int("VICIIModel", model);
 }
 
+static int set_kawari_color(const char *param, void *extra_param)
+{
+    if (!param) {
+        return -1;
+    }
+
+    if (strcmp(param, "rgb") == 0 || strcmp(param, "RGB") == 0) {
+        return resources_set_int("VICIIKawariYUV", 0);
+    } else if (strcmp(param, "yuv") == 0 || strcmp(param, "YUV") == 0) {
+        return resources_set_int("VICIIKawariYUV", 1);
+    }
+
+    return -1;
+}
+
 /* VIC-II command-line options.  */
 static const cmdline_option_t cmdline_options[] =
 {
@@ -146,6 +161,9 @@ static const cmdline_option_t cmdline_options[] =
     { "-VICIImodel", CALL_FUNCTION, CMDLINE_ATTRIB_NEED_ARGS,
       set_vicii_model, NULL, NULL, NULL,
       "<Model>", "Set VIC-II model (6569/6569r1/8565/6567/8562/6567r56a/6572)" },
+    { "-VICIIkawaricolor", CALL_FUNCTION, CMDLINE_ATTRIB_NEED_ARGS,
+      set_kawari_color, NULL, NULL, NULL,
+      "<Color>", "Set Kawari color mode and capability bits (rgb/yuv, default rgb)" },
     CMDLINE_LIST_END
 };
 

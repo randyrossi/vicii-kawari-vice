@@ -45,6 +45,9 @@ struct vicii_resources_s {
 
     /* Flag: Do we emulate the "VSP bug" behaviour? */
     int vsp_bug_enabled;
+
+    /* Kawari color mode: 0 = RGB, 1 = YUV (luma/chroma) */
+    int kawari_yuv;
 };
 typedef struct vicii_resources_s vicii_resources_t;
 

@@ -198,6 +198,12 @@ void vicii_coproc_write_reg(int idx, uint8_t value)
 #define SETV(v)  do { if (v) { cp.p |= F_V; } else { cp.p &= ~F_V; } } while (0)
 #define GETC()   ((cp.p & F_C) ? 1 : 0)
 
+static void cp_bit(uint8_t m)
+{
+    cp.p = (uint8_t)((cp.p & ~(F_N | F_V | F_Z)) | (m & (F_N | F_V)) |
+                     ((cp.a & m) ? 0 : F_Z));
+}
+
 static uint16_t cp_imm(void)  { return cp.pc++; }
 static uint16_t cp_zp(void)   { return cp_rd(cp.pc++); }
 static uint16_t cp_zpx(void)  { return (uint16_t)((cp_rd(cp.pc++) + cp.x) & 0xff); }
@@ -461,8 +467,10 @@ static int cp_exec(void)
     case 0x41: cp.a ^= cp_rd(cp_indx()); SETNZ(cp.a); cyc = 6; break;
     case 0x51: addr = cp_indy(&extra); cp.a ^= cp_rd(addr); SETNZ(cp.a); cyc = 5 + extra; break;
 
-    case 0x24: m = cp_rd(cp_zp());  SETNZ((uint8_t)(cp.a & m)); SETV(m & 0x40); SETC(m & 0x80); cyc = 3; break;
-    case 0x2c: m = cp_rd(cp_abs()); SETNZ((uint8_t)(cp.a & m)); SETV(m & 0x40); SETC(m & 0x80); cyc = 4; break;
+    /* BIT: N and V come from bits 7 and 6 of the operand, Z from A & M.
+       C is not affected. */
+    case 0x24: m = cp_rd(cp_zp());  cp_bit(m); cyc = 3; break;
+    case 0x2c: m = cp_rd(cp_abs()); cp_bit(m); cyc = 4; break;
 
     /* ---- arithmetic ---- */
     case 0x69: cp_adc(cp_rd(cp_imm())); cyc = 2; break;

@@ -37,6 +37,7 @@
 #include "gfxoutput.h"
 #include "lib.h"
 #include "log.h"
+#include "machine-video.h"
 #include "machine.h"
 #include "palette.h"
 #include "resources.h"
@@ -53,6 +54,14 @@ static int reopen = 0;
 static char *reopen_recording_drivername;
 static struct video_canvas_s *reopen_recording_canvas;
 static char *reopen_filename;
+
+/* Frame sequence recording: every frame is saved as a still picture,
+   <frames_name>-000000.<ext>, -000001, ... with the still image driver
+   frames_driver (PNG by default). Needs no external libraries and works
+   with every UI, including headless. */
+static char *frames_name = NULL;
+static char *frames_driver = NULL;
+static unsigned long frames_count = 0;
 
 
 /** \brief  Initialize module
@@ -82,6 +91,10 @@ void screenshot_shutdown(void)
     if (reopen_filename != NULL) {
         lib_free(reopen_filename);
     }
+    lib_free(frames_name);
+    frames_name = NULL;
+    lib_free(frames_driver);
+    frames_driver = NULL;
 }
 
 
@@ -240,9 +253,75 @@ int memmap_screenshot_save(const char *drvname, const char *filename, int x_size
 }
 #endif
 
+/** \brief  Set the base name for frame sequence recording
+ *
+ * \param[in]   name    base name of the files, or NULL or "" to stop
+ *
+ * Restarts the frame count at 0.
+ */
+void screenshot_set_frames_name(const char *name)
+{
+    lib_free(frames_name);
+    frames_name = NULL;
+    if (name != NULL && name[0] != '\0') {
+        frames_name = lib_strdup(name);
+    }
+    frames_count = 0;
+}
+
+/** \brief  Set the still image driver for frame sequence recording
+ *
+ * \param[in]   drvname driver name (as for screenshots, e.g. "PNG"),
+ *                      NULL or "" for PNG
+ */
+void screenshot_set_frames_driver(const char *drvname)
+{
+    lib_free(frames_driver);
+    frames_driver = lib_strdup((drvname != NULL && drvname[0] != '\0') ? drvname : "PNG");
+}
+
+/** \brief  Save this frame of a frame sequence recording, if one is on
+ *
+ * Uses the first canvas, like -exitscreenshot. Stops the sequence (with a
+ * log message) if the driver cannot save still pictures or saving fails.
+ */
+static void screenshot_record_frame(void)
+{
+    gfxoutputdrv_t *drv;
+    struct video_canvas_s *canvas;
+    screenshot_t screenshot;
+    char *filename;
+
+    if (frames_name == NULL) {
+        return;
+    }
+    drv = gfxoutput_get_driver(frames_driver != NULL ? frames_driver : "PNG");
+    if (drv == NULL || drv->save == NULL) {
+        log_error(screenshot_log, "Frame recording: '%s' cannot save still pictures; stopped.",
+                  frames_driver != NULL ? frames_driver : "PNG");
+        screenshot_set_frames_name(NULL);
+        return;
+    }
+    canvas = machine_video_canvas_get(0);
+    if (canvas == NULL || machine_screenshot(&screenshot, canvas) < 0) {
+        return;
+    }
+    filename = lib_msprintf("%s-%06lu.%s", frames_name, frames_count,
+                            drv->default_extension);
+    if (screenshot_save_core(&screenshot, drv, filename) < 0) {
+        log_error(screenshot_log, "Frame recording: saving '%s' failed; stopped.", filename);
+        screenshot_set_frames_name(NULL);
+    } else {
+        frames_count++;
+    }
+    lib_free(filename);
+}
+
 int screenshot_record(void)
 {
     screenshot_t screenshot;
+
+    screenshot_record_frame();
 
     if (recording_driver == NULL) {
         return 0;

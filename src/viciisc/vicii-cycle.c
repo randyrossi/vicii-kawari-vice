@@ -148,6 +148,8 @@ static inline uint8_t cycle_phi1_fetch(unsigned int cycle_flags)
     if (vicii.raster_cycle > VICII_PAL_CYCLE(15) && vicii.raster_cycle <= VICII_PAL_CYCLE(55)) {
        if (!vicii.hires_idle)
           vicii_fetch_kawari_graphics(1);
+       else if (!vicii.vborder)
+          vicii_fetch_kawari_graphics_idle(1);
     }
 
     if (cycle_is_fetch_g(cycle_flags)) {
@@ -186,6 +188,8 @@ static inline void cycle_phi2_fetch(unsigned int cycle_flags)
     if (vicii.raster_cycle >= VICII_PAL_CYCLE(15) && vicii.raster_cycle < VICII_PAL_CYCLE(55)) {
        if (!vicii.hires_idle)
           vicii_fetch_kawari_graphics(0);
+       else if (!vicii.vborder)
+          vicii_fetch_kawari_graphics_idle(0);
     }
 }
 

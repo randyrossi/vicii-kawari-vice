@@ -312,7 +312,7 @@ uint8_t vicii_fetch_graphics(void)
     return data;
 }
 
-void vicii_fetch_kawari_graphics(int phase)
+static void kawari_read_graphics(int phase)
 {
     static uint16_t addr;
 
@@ -359,6 +359,11 @@ void vicii_fetch_kawari_graphics(int phase)
     }
 
     vicii.hires_pixel_data[phase] = extraMem[addr];
+}
+
+void vicii_fetch_kawari_graphics(int phase)
+{
+    kawari_read_graphics(phase);
 
     vicii.hires_vc++;
     vicii.hires_vc &= 0x7ff;
@@ -367,6 +372,16 @@ void vicii_fetch_kawari_graphics(int phase)
        vicii.hires_fvc = vicii.hires_fvc+2;
        vicii.hires_fvc &= vicii.hires_fvc & 0xffff;
     }
+}
+
+/* Outside the display rows the counters do not move, but the HDL still
+   fetches whenever the vertical border is open (hires_addressgen.v,
+   hires_fetch_sdram.v). With the border held open, every fetch of a line
+   reads the same bytes at the stopped counters, which show as vertical
+   stripes. */
+void vicii_fetch_kawari_graphics_idle(int phase)
+{
+    kawari_read_graphics(phase);
 }
 
 uint8_t vicii_fetch_sprite_pointer(int i)

@@ -165,8 +165,76 @@ uint8_t vicii_extended_palette(int palette, int entry)
             >> ((entry & 1) * 4)) & 0xf;
 }
 
+/* Enhanced sprite enable (EXT_REG_SPRITE_ENH, since 1.21). One bit per
+   sprite. Like the registers above this lives in the overlay address range
+   but is a real register: it resets to 0, is never persisted and can only
+   be written while the extra regs are activated. Matches registers_ram.vi
+   and registers_common.vi. */
+#define VICII_SPRITE_ENH_REG 0xe0
+
+/* Per sprite base for the extra bitplanes (EXT_REG_SPRITE_ENH_BASE0-7 and
+   EXT_REG_SPRITE_ENH_BASE_MSB). 9 bits per sprite: the low 8 bits in one
+   register per sprite and bit 8 of all sprites in the MSB register. Same
+   rules as the enable register. */
+#define VICII_SPRITE_ENH_BASE_MSB_REG 0xe1
+#define VICII_SPRITE_ENH_BASE0_REG 0xe8
+#define VICII_SPRITE_ENH_BASE7_REG 0xef
+
+static uint8_t sprite_enh_en;
+static uint16_t sprite_enh_base[8];
+
+/* Mask of sprites that are enhanced. The enable bits have no effect unless
+   the extra regs are activated (sprite_enh in vicii.v). */
+uint8_t vicii_sprite_enh(void)
+{
+    return extra_regs_activated ? sprite_enh_en : 0;
+}
+
+/* CPU reset */
+void vicii_sprite_enh_reset(void)
+{
+    sprite_enh_en = 0;
+    memset(sprite_enh_base, 0, sizeof(sprite_enh_base));
+}
+
+/* One byte of plane 1 or 2 for an enhanced sprite. The sprite's 9 bit base
+   plus its legacy sprite pointer (9 bit sum, carry dropped) selects a 128
+   byte block of video memory: plane 1 is the first 64 bytes and plane 2
+   the last 64. Matches hires_addressgen.v. */
+uint8_t vicii_sprite_plane_fetch(int sprite, int plane, uint8_t pointer,
+                                 uint8_t mc)
+{
+    unsigned int blk = (sprite_enh_base[sprite & 7] + pointer) & 0x1ff;
+
+    return extraMem[(blk << 7) + (plane == 2 ? 0x40 : 0) + (mc & 0x3f)];
+}
+
 static void overlay_write(int idx, uint8_t value)
 {
+    if (idx == VICII_SPRITE_ENH_REG) {
+        if (extra_regs_activated) {
+            sprite_enh_en = value;
+        }
+        return;
+    }
+    if (idx >= VICII_SPRITE_ENH_BASE0_REG
+        && idx <= VICII_SPRITE_ENH_BASE7_REG) {
+        if (extra_regs_activated) {
+            int n = idx - VICII_SPRITE_ENH_BASE0_REG;
+            sprite_enh_base[n] = (sprite_enh_base[n] & 0x100) | value;
+        }
+        return;
+    }
+    if (idx == VICII_SPRITE_ENH_BASE_MSB_REG) {
+        if (extra_regs_activated) {
+            int n;
+            for (n = 0; n < 8; n++) {
+                sprite_enh_base[n] = (sprite_enh_base[n] & 0xff)
+                                     | (((value >> n) & 1) << 8);
+            }
+        }
+        return;
+    }
     if (coproc_is_reg(idx)) {
         vicii_coproc_write_reg(idx, value);
         return;
@@ -182,6 +250,21 @@ static void overlay_write(int idx, uint8_t value)
 
 static uint8_t overlay_read(int idx)
 {
+    if (idx == VICII_SPRITE_ENH_REG) {
+        return sprite_enh_en;
+    }
+    if (idx >= VICII_SPRITE_ENH_BASE0_REG
+        && idx <= VICII_SPRITE_ENH_BASE7_REG) {
+        return sprite_enh_base[idx - VICII_SPRITE_ENH_BASE0_REG] & 0xff;
+    }
+    if (idx == VICII_SPRITE_ENH_BASE_MSB_REG) {
+        uint8_t v = 0;
+        int n;
+        for (n = 0; n < 8; n++) {
+            v |= ((sprite_enh_base[n] >> 8) & 1) << n;
+        }
+        return v;
+    }
     if (coproc_is_reg(idx)) {
         return vicii_coproc_read_reg(idx);
     }
@@ -498,28 +581,118 @@ inline static void sprite_color_store(uint16_t addr, uint8_t value)
     color_reg_store(addr, value);
 }
 
-// Need to cheat a bit here
 extern CLOCK maincpu_clk;
-CLOCK last_auto = 0;
-// Kawawri: Handle auto increment rules for two pointer regs
-static void autoincdec(int fl, int reg)
-{
-    if (maincpu_clk - last_auto < 2)
-       return;
 
-    last_auto = maincpu_clk;
+/* Kawari: auto increment/decrement of the two port pointers.
+
+   This follows the HDL (registers_common.vi / registers_ram.vi), where the
+   pointer does not move at the access itself. An access of a value register
+   ($d03b or $d03e) raises a flag and the pointer is stepped once, a little
+   later, at a check that runs at the end of every cycle:
+
+     - a write is checked at the end of its own cycle, so the next cycle
+       sees the stepped pointer
+     - a read is checked at the end of the cycle after it, so an access in
+       the very next cycle still sees the old pointer
+     - a check steps the pointer once however many flags are up. A read
+       followed directly by a write (the dummy read of sta (zp),y, or a
+       read-modify-write instruction) is therefore one step, and the write
+       lands on the address the read used.
+     - the check steps the port that was accessed last, using the function
+       bits of $d03f as they are at the time of the check
+
+   Only block ram backed locations raise the flag: video memory and, with
+   the overlay on, the RGB palette (0x40-0x7f) and the luma/phase/amplitude
+   registers (0xa0-0xcf). The other overlay registers never move the
+   pointer.
+
+   The checks are applied lazily. Each access records when its check is due
+   and autoinc_settle() applies whatever has come due before the next access
+   of a Kawari register is handled. */
+
+#define AUTOINC_MAX_PENDING 2
+
+static CLOCK autoinc_due[AUTOINC_MAX_PENDING];
+static int autoinc_num_pending = 0;
+static int autoinc_port_selector = 0; /* 0 = port 1 ($d039), 1 = port 2 */
+
+static void autoinc_step(void)
+{
+    int reg = autoinc_port_selector ? 0x3c : 0x39;
+    int fl = autoinc_port_selector ? (extraRegs[0x3f] >> 2) & 3
+                                   : extraRegs[0x3f] & 3;
+
     if (fl == 1) {
-           extraRegs[reg] = (extraRegs[reg] + 1) & 0xff;
-           if (extraRegs[reg] == 0) {
-                   extraRegs[reg+1] = (extraRegs[reg+1] + 1) & 0xff;
-           }
+        extraRegs[reg] = (extraRegs[reg] + 1) & 0xff;
+        if (extraRegs[reg] == 0x00) {
+            extraRegs[reg + 1] = (extraRegs[reg + 1] + 1) & 0xff;
+        }
+    } else if (fl == 2) {
+        extraRegs[reg] = (extraRegs[reg] - 1) & 0xff;
+        if (extraRegs[reg] == 0xff) {
+            extraRegs[reg + 1] = (extraRegs[reg + 1] - 1) & 0xff;
+        }
     }
-    else if (fl == 2) {
-           extraRegs[reg] = (extraRegs[reg] - 1) & 0xff;
-           if (extraRegs[reg] == 0) {
-                   extraRegs[reg+1] = (extraRegs[reg+1] - 1) & 0xff;
-           }
+}
+
+/* Apply every check that came due before the current cycle. Call this
+   before handling any access of a Kawari register. */
+static void autoinc_settle(void)
+{
+    int i, n = 0;
+
+    if (autoinc_num_pending == 0) {
+        return;
     }
+
+    /* Entries are in ascending order of due time. A due time far in the
+       future means the cpu clock was rebased; treat it as due. */
+    for (i = 0; i < autoinc_num_pending; i++) {
+        if (autoinc_due[i] < maincpu_clk
+            || autoinc_due[i] > maincpu_clk + AUTOINC_MAX_PENDING) {
+            autoinc_step();
+        } else {
+            autoinc_due[n++] = autoinc_due[i];
+        }
+    }
+    autoinc_num_pending = n;
+}
+
+static void autoinc_schedule(CLOCK due)
+{
+    int i;
+
+    for (i = 0; i < autoinc_num_pending; i++) {
+        if (autoinc_due[i] == due) {
+            return; /* one step per check */
+        }
+    }
+    if (autoinc_num_pending < AUTOINC_MAX_PENDING) {
+        autoinc_due[autoinc_num_pending++] = due;
+    }
+}
+
+/* Does an access through a port at this overlay address raise the auto
+   inc/dec flag? */
+static int autoinc_overlay_reg(int idx)
+{
+    return (idx >= 0x40 && idx <= 0x7f) || (idx >= 0xa0 && idx <= 0xcf);
+}
+
+/* Note an access of a value register. port is 0 for $d03b, 1 for $d03e.
+   moves is 0 if the location accessed does not raise the flag. */
+static void autoinc_access(int port, int is_write, int moves)
+{
+    autoinc_port_selector = port;
+    if (moves) {
+        autoinc_schedule(is_write ? maincpu_clk : maincpu_clk + 1);
+    }
+}
+
+void vicii_autoinc_reset(void)
+{
+    autoinc_num_pending = 0;
+    autoinc_port_selector = 0;
 }
 
 
@@ -579,38 +752,6 @@ static void handle_dma(int fl, int value) {
    }
 }
 
-static int custom_state = 0;
-static void vicii_custom(uint8_t value) {
-   FILE* fp = NULL;
-   if (custom_state == 0 && value == 128) {
-       custom_state = 1;
-   }
-   else if (custom_state == 1) {
-       custom_state = 0;
-       // LOAD assets.bin file into VMEM 0x8000
-       switch (value) {
-        case 0:
-          fp = fopen(
-              "/shared/Vivado/vicii-kawari/games/him/assets/assets.bin","r");
-          if (fp != NULL) {
-             for (int ii=0;ii<32000;ii++) extraMem[0x8000+ii] = fgetc(fp);
-             fclose(fp);
-          }
-          break;
-        case 1:
-          fp = fopen(
-              "/shared/Vivado/vicii-kawari/games/him/title.bin","r");
-          if (fp != NULL) {
-             for (int ii=0;ii<16384;ii++) extraMem[0x0000+ii] = fgetc(fp);
-             fclose(fp);
-          }
-          break;
-       }
- 
-      
-   }
-}
-
 /* Store a value in a VIC-II register.  */
 void vicii_store(uint16_t addr, uint8_t value)
 {
@@ -619,6 +760,10 @@ void vicii_store(uint16_t addr, uint8_t value)
     addr &= 0x3f;
 
     vicii.last_bus_phi2 = value;
+
+    if (addr >= 0x2f) {
+        autoinc_settle();
+    }
 
     VICII_DEBUG_REGISTER(("WRITE $D0%02X at cycle %d of current_line $%04X",
                           addr, vicii.raster_cycle, vicii.raster_line));
@@ -890,11 +1035,12 @@ void vicii_store(uint16_t addr, uint8_t value)
               } else {
                  if (extraRegs[0x3F] & 32) {
                     overlay_write(extraRegs[0x39], value);
-                    autoincdec(fl, 0x39);
+                    autoinc_access(0, 1,
+                                   autoinc_overlay_reg(extraRegs[0x39]));
                  } else {
                     tmpaddr = extraRegs[0x39]+extraRegs[0x3a]*256+                                                   extraRegs[0x35];
                     write_vram(tmpaddr, value);
-                    autoincdec(fl, 0x39);
+                    autoinc_access(0, 1, 1);
                  }
               }
             }
@@ -913,28 +1059,25 @@ void vicii_store(uint16_t addr, uint8_t value)
             if (extra_regs_activated) {
               if (extraRegs[0x3F] & 32) {
                  overlay_write(extraRegs[0x3c], value);
+                 autoinc_access(1, 1, autoinc_overlay_reg(extraRegs[0x3c]));
               } else {
                  tmpaddr = extraRegs[0x3c]+
                     extraRegs[0x3d]*256+extraRegs[0x36];
                  write_vram(tmpaddr, value);
+                 autoinc_access(1, 1, 1);
               }
-              fl = (extraRegs[0x3f] & 0b1100) >> 2;
-              autoincdec(fl, 0x3c);
             }
             break;
         case 0x3f:                /* $D03F: Unused */
             if (extra_regs_activated) {
+                // Matches the HDL: bit 7 is not stored and reads back 0,
+                // bit 4 is the read-only eeprom busy flag (never busy
+                // here). Writing bit 7 deactivates the extra registers
+                // until the next VIC2 sequence. The other flags are
+                // still taken from the same write.
+                extraRegs[addr] = value & 0x6f;
                 if (value & 128) {
-                  // For emulator, instead of using this bit to disable
-                  // kawari extensions, we use it as an escape function
-                  // to invoke special hooks to make dev easier. When this
-                  // bit is on, we pass to vicii_custom.
-                  vicii_custom(value);
-                } else {
-                  // Only if custom state is 0 (not escaped) do we set the
-                  // value, otherwise, pass through to custom func.
-                  if (custom_state == 0) extraRegs[addr] = value;
-                  else vicii_custom(value);
+                   extra_regs_activated = 0;
                 }
             } else {
                 if (value == 'V') {
@@ -1056,10 +1199,13 @@ inline static uint8_t d01f_read(void)
 /* Read a value from a VIC-II register.  */
 uint8_t vicii_read(uint16_t addr)
 {
-    int fl;
     uint16_t tmpaddr;
     uint8_t value;
     addr &= 0x3f;
+
+    if (addr >= 0x2f) {
+        autoinc_settle();
+    }
 
     VICII_DEBUG_REGISTER(("READ $D0%02X at cycle %d of current_line $%04X:",
                           addr, vicii.raster_cycle, vicii.raster_line));
@@ -1288,12 +1434,12 @@ uint8_t vicii_read(uint16_t addr)
             if (extra_regs_activated) {
                if (extraRegs[0x3F] & 32) {
                   value = overlay_read(extraRegs[0x39]);
+                  autoinc_access(0, 0, autoinc_overlay_reg(extraRegs[0x39]));
                } else {
                   value = read_vram(extraRegs[0x39]+
                     extraRegs[0x3a]*256+extraRegs[0x35]);
+                  autoinc_access(0, 0, 1);
                }
-               fl = (extraRegs[0x3f] & 0b11);
-               autoincdec(fl, 0x39);
             }
             else
                value = 0xff;
@@ -1314,13 +1460,13 @@ uint8_t vicii_read(uint16_t addr)
             if (extra_regs_activated) {
                if (extraRegs[0x3F] & 32) {
                   value = overlay_read(extraRegs[0x3c]);
+                  autoinc_access(1, 0, autoinc_overlay_reg(extraRegs[0x3c]));
                } else {
                   tmpaddr = extraRegs[0x3c]+
                     extraRegs[0x3d]*256+extraRegs[0x36];
                   value = read_vram(tmpaddr);
+                  autoinc_access(1, 0, 1);
                }
-               fl = (extraRegs[0x3f] & 0b1100) >> 2;
-               autoincdec(fl, 0x3c);
             }
             else
                 value = 0xff;
@@ -1513,7 +1659,9 @@ void do_dma_xfer(void) {
    unsigned int bank = ~cia2 & 0x3;
    switch (dma_op) {
      case 8:
-       write_vram(copy_dest, mem_bank_read(bank,copy_src + 16384*bank,0));
+       // HDL drives only dma_addr[13:0]; CIA2 supplies the top two bits and
+       // DMA always hits RAM (see addressgen.v).
+       write_vram(copy_dest, mem_ram[(bank << 14) | (copy_src & 0x3fff)]);
        copy_src++; copy_dest++;
        copy_idx++;
        if (copy_idx == copy_num) {
@@ -1525,7 +1673,7 @@ void do_dma_xfer(void) {
        }
        break;
      case 16:
-       mem_bank_write(bank, copy_dest + 16384*bank, read_vram(copy_src), 0);
+       mem_ram[(bank << 14) | (copy_dest & 0x3fff)] = read_vram(copy_src);
        copy_src++; copy_dest++;
        copy_idx++;
        if (copy_idx == copy_num) {
@@ -1661,7 +1809,7 @@ void do_blit(void) {
                      blit_s = (blit_s & 0b1111) << 4;
                   } else {
                      if ((blit_flags & 8) && ( ((blit_s & 0b11000000) >>6) == ((blit_flags & 0b110000) >> 4))) {
-                         blit_o = ((blit_o & 0b111111) << 2) | ((blit_d & 0b11) >> 6); // transp
+                         blit_o = ((blit_o & 0b111111) << 2) | ((blit_d & 0b11000000) >> 6); // transp
                      } else {
                         switch (blit_flags & 0b111) {
                            case 0:

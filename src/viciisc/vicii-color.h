@@ -34,6 +34,7 @@
 struct video_canvas_s;
 
 extern int kawari_is_composite(void);
+extern void kawari_set_composite(int composite);
 extern void kawari_set_rgb(int colorIndex, int channel, int value);
 extern void kawari_set_luma(int index, int value);
 extern void kawari_set_angle(int index, int value);

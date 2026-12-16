@@ -91,3 +91,8 @@ Note also that `>` writes its bytes to consecutive addresses, so
   `$D02F`-`$D034` were read while the extensions were locked. The real
   device, and current builds, return `$FF` for all Kawari registers until
   `VIC2` has been written to `$D03F`.
+## Color
+
+The emulator can support either RGB or YUV color schemes but not both at the same time.  Test analog/digital color schemes using:
+
+      -VICIIkawaricolor <rgb|yuv>

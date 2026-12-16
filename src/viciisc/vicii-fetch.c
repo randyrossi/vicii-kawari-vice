@@ -109,9 +109,42 @@ inline static int check_sprite_dma(int i)
     return vicii.sprite_dma & (1 << i);
 }
 
+/* Kawari enhanced sprites. Called on every sprite data access with the
+   byte fetched for plane 0 (sprdata). shift is the position of the byte in
+   the 24 bit row (16, 8 or 0), mc is the sprite's mc before it was
+   incremented and dma is non zero for a real (not idle) access.
+
+   Matches sprites.v: the sprite is fetched as enhanced when its
+   SPRITE_ENH bit is set and its multicolor bit is clear at the time of
+   the access. A byte for each of the two extra planes is then fetched
+   from video memory and the value returned, which goes to the sprite
+   shift register, is the OR of the three planes. Otherwise the extra
+   plane bytes are zero (also on idle accesses) and sprdata is returned
+   unchanged. The three plane bytes are kept for the color lookup. */
+inline static uint8_t sprite_plane_fetch(int i, int shift, int dma,
+                                         uint8_t mc, uint8_t sprdata)
+{
+    uint32_t p1 = 0, p2 = 0;
+    uint32_t keep = ~((uint32_t)0xff << shift);
+
+    if (dma && (vicii_sprite_enh() & (1 << i))
+        && !(vicii.regs[0x1c] & (1 << i))) {
+        p1 = vicii_sprite_plane_fetch(i, 1, vicii.sprite[i].pointer, mc);
+        p2 = vicii_sprite_plane_fetch(i, 2, vicii.sprite[i].pointer, mc);
+    }
+
+    vicii.sprite[i].plane0 = (vicii.sprite[i].plane0 & keep)
+                             | ((uint32_t)sprdata << shift);
+    vicii.sprite[i].plane1 = (vicii.sprite[i].plane1 & keep) | (p1 << shift);
+    vicii.sprite[i].plane2 = (vicii.sprite[i].plane2 & keep) | (p2 << shift);
+
+    return (uint8_t)(sprdata | p1 | p2);
+}
+
 inline static void sprite_dma_cycle_0(int i)
 {
     uint8_t sprdata = vicii.last_bus_phi2;
+    uint8_t mc = vicii.sprite[i].mc;
 
     if (check_sprite_dma(i)) {
         if (!vicii.prefetch_cycles) {
@@ -128,6 +161,8 @@ inline static void sprite_dma_cycle_0(int i)
 #endif
     }
 
+    sprdata = sprite_plane_fetch(i, 16, check_sprite_dma(i), mc, sprdata);
+
     vicii.sprite[i].data &= 0x00ffff;
     vicii.sprite[i].data |= sprdata << 16;
 }
@@ -135,6 +170,7 @@ inline static void sprite_dma_cycle_0(int i)
 inline static void sprite_dma_cycle_2(int i)
 {
     uint8_t sprdata = vicii.last_bus_phi2;
+    uint8_t mc = vicii.sprite[i].mc;
 
     if (check_sprite_dma(i)) {
         if (!vicii.prefetch_cycles) {
@@ -150,6 +186,8 @@ inline static void sprite_dma_cycle_2(int i)
         }
 #endif
     }
+
+    sprdata = sprite_plane_fetch(i, 0, check_sprite_dma(i), mc, sprdata);
 
     vicii.sprite[i].data &= 0xffff00;
     vicii.sprite[i].data |= sprdata;
@@ -341,6 +379,7 @@ uint8_t vicii_fetch_sprite_pointer(int i)
 uint8_t vicii_fetch_sprite_dma_1(int i)
 {
     uint8_t sprdata;
+    uint8_t mc = vicii.sprite[i].mc;
 
     if (check_sprite_dma(i)) {
         sprdata = fetch_phi1((vicii.sprite[i].pointer << 6) + vicii.sprite[i].mc);
@@ -351,8 +390,10 @@ uint8_t vicii_fetch_sprite_dma_1(int i)
         sprdata = vicii_fetch_idle();
     }
 
+    /* The value on the bus is the byte from DRAM, not the merged planes */
     vicii.sprite[i].data &= 0xff00ff;
-    vicii.sprite[i].data |= sprdata << 8;
+    vicii.sprite[i].data |=
+        sprite_plane_fetch(i, 8, check_sprite_dma(i), mc, sprdata) << 8;
 
     return sprdata;
 }

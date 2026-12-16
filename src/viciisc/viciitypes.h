@@ -77,6 +77,16 @@ typedef struct vicii_light_pen_s vicii_light_pen_t;
 struct vicii_sprite_s {
     /* Sprite data to display */
     uint32_t data;
+    /* Kawari enhanced sprites. As in sprites.v, data holds
+       plane 0 | plane 1 | plane 2 for a sprite fetched as enhanced so a
+       set bit means a non zero pixel value, and the three planes are kept
+       here to look up the 3 bit value of a pixel. plane0 is the byte
+       fetched from DRAM. plane1 and plane2 are fetched from video memory
+       and are 0 for bytes that were not fetched as enhanced. See
+       doc/ENHANCED_SPRITES.md in the vicii-kawari repo. */
+    uint32_t plane0;
+    uint32_t plane1;
+    uint32_t plane2;
     /* 6 bit counters */
     uint8_t mc;
     uint8_t mcbase;

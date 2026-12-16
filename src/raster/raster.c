@@ -521,6 +521,10 @@ void raster_set_canvas_refresh(raster_t *raster, int enable)
 
 void raster_screenshot(raster_t *raster, screenshot_t *screenshot)
 {
+    /* Headless frontends do not call video_canvas_render(). */
+    if (!raster->canvas->videoconfig->color_tables.updated) {
+        video_color_update_palette(raster->canvas);
+    }
     screenshot->palette = raster->canvas->palette;
     screenshot->max_width = raster->geometry->screen_size.width;
     screenshot->max_height = raster->geometry->screen_size.height;

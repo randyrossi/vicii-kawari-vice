@@ -37,6 +37,7 @@
 #include "vicii-chip-model.h"
 #include "vicii-cycle.h"
 #include "vicii-color.h"
+#include "vicii-mem.h"
 #include "vicii-resources.h"
 #include "vicii-timing.h"
 #include "vicii.h"
@@ -94,6 +95,13 @@ static int set_vsp_bug_enabled(int val, void *param)
 {
     vicii_resources.vsp_bug_enabled = val;
     vicii_init_vsp_bug();
+    return 0;
+}
+
+static int set_kawari_yuv(int val, void *param)
+{
+    vicii_resources.kawari_yuv = val ? 1 : 0;
+    vicii_kawari_set_color_mode(vicii_resources.kawari_yuv);
     return 0;
 }
 
@@ -167,6 +175,9 @@ static const resource_int_t resources_int[] =
     { "VICIIVSPBug", 0, RES_EVENT_SAME, NULL,
       &vicii_resources.vsp_bug_enabled,
       set_vsp_bug_enabled, NULL },
+    { "VICIIKawariYUV", 0, RES_EVENT_SAME, NULL,
+      &vicii_resources.kawari_yuv,
+      set_kawari_yuv, NULL },
     RESOURCE_INT_LIST_END
 };
 

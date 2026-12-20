@@ -45,6 +45,9 @@ void video_render_initconfig(video_render_config_t *config)
 
     config->rendermode = VIDEO_RENDER_NULL;
     config->doublescan = 0;
+    config->color_tables.raster_palettes = NULL;
+    config->color_tables.raster_palette_lines = 0;
+    config->color_tables.gamma_cache_valid = 0;
 
     for (i = 0; i < 256; i++) {
         config->color_tables.physical_colors[i] = 0;

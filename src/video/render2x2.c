@@ -67,6 +67,7 @@ void render_32_2x2_interlaced(const video_render_color_tables_t *color_tab, cons
     }
 
     for (y = yys; y < (yys + height); y++) {
+        colortab = VIDEO_LINE_TABLE(color_tab, physical_colors, y >> 1);
         tmpsrc = src;
         tmptrg = (uint32_t *)trg;
 
@@ -140,6 +141,7 @@ void render_32_2x2_non_interlaced(const video_render_color_tables_t *color_tab,
     }
 
     for (y = yys; y < (yys + height); y++) {
+        colortab = VIDEO_LINE_TABLE(color_tab, physical_colors, y >> 1);
         const uint8_t *tmpsrc;
         uint32_t *tmptrg;
         uint32_t color;
@@ -198,7 +200,7 @@ void render_32_2x2_non_interlaced(const video_render_color_tables_t *color_tab,
             }
         } else {
             /* Doublescan is disabled */
-            if (y > yys + 1) { /* copy 2 lines before, can't do with openmp */
+            if (!color_tab->raster_palettes && y > yys + 1) { /* constant-palette optimization */
                 memcpy(tmptrg, (uint8_t *)tmptrg - pitcht * 2, ((width << 1) + wfirst + wlast) << 2);
             } else {
                 color = colortab[0];

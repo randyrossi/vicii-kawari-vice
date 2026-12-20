@@ -28,6 +28,7 @@
 #define VICE_VIDEO_H
 
 #include "types.h"
+#include <stddef.h>
 
 /* video chip type */
 #define VIDEO_CHIP_VICII 0
@@ -141,6 +142,23 @@ typedef struct video_chip_cap_s video_chip_cap_t;
 
 #define VIDEO_MAX_OUTPUT_WIDTH  2048
 
+/* KAWARI_LIVE_RASTER: converted palette attached to each source row. */
+#define VIDEO_RASTER_LINES 512
+typedef struct video_raster_palette_s {
+    int valid;
+    uint32_t physical_colors[16];
+    int32_t ytableh[16];
+    int32_t ytablel[16];
+    int32_t cbtable[16];
+    int32_t cbtable_odd[16];
+    int32_t crtable[16];
+    int32_t crtable_odd[16];
+    int32_t cutable[16];
+    int32_t cutable_odd[16];
+    int32_t cvtable[16];
+    int32_t cvtable_odd[16];
+} video_raster_palette_t;
+
 struct video_render_color_tables_s {
     int updated;                /* tables here are up to date */
     uint32_t physical_colors[256];
@@ -180,8 +198,26 @@ struct video_render_color_tables_s {
     uint32_t color_red[256];
     uint32_t color_grn[256];
     uint32_t color_blu[256];
+    video_raster_palette_t *raster_palettes;
+    unsigned int raster_palette_lines;
+    int gamma_cache_valid;
+    int gamma_cache_key[8];
 };
 typedef struct video_render_color_tables_s video_render_color_tables_t;
+
+/* Other chips and unrendered startup rows retain the original table behavior. */
+static inline const video_raster_palette_t *video_raster_palette(
+    const video_render_color_tables_t *t, int line)
+{
+    if (!t->raster_palettes || !t->raster_palette_lines) return NULL;
+    if (line < 0) line = 0;
+    if ((unsigned int)line >= t->raster_palette_lines) line = t->raster_palette_lines - 1;
+    return t->raster_palettes[line].valid ? &t->raster_palettes[line] : NULL;
+}
+#define VIDEO_LINE_TABLE(t, member, line) \
+    (video_raster_palette((t), (int)(line)) ? \
+     video_raster_palette((t), (int)(line))->member : (t)->member)
+
 
 /* options for the color generator and crt emulation */
 typedef struct video_resources_s {

@@ -99,11 +99,12 @@ void render_generic_2x2_pal(video_render_color_tables_t *color_tab,
                             const int write_interpolated_pixels, video_render_config_t *config)
 {
     int16_t *prevrgblineptr;
-    const int32_t *ytablel = color_tab->ytablel;
-    const int32_t *ytableh = color_tab->ytableh;
+    const int32_t *ytablel;
+    const int32_t *ytableh;
     const uint8_t *tmpsrc;
     uint8_t *tmptrg, *tmptrgscanline;
-    int32_t *line, *cbtable, *crtable;
+    int32_t *line;
+    const int32_t *cbtable, *crtable;
     uint32_t x, y, wfirst, wlast, yys;
     int32_t l, l2, u, u2, unew, v, v2, vnew, off, off_flip, shade;
     int first_line = viewport_first_line * 2;
@@ -122,11 +123,11 @@ void render_generic_2x2_pal(video_render_color_tables_t *color_tab,
     tmpsrc = ys > 0 ? src - pitchs : src;
 
     if (ys & 1) {
-        cbtable = write_interpolated_pixels ? color_tab->cbtable : color_tab->cutable;
-        crtable = write_interpolated_pixels ? color_tab->crtable : color_tab->cvtable;
+        cbtable = write_interpolated_pixels ? VIDEO_LINE_TABLE(color_tab, cbtable, (ys ? ys - 1 : 0)) : VIDEO_LINE_TABLE(color_tab, cutable, (ys ? ys - 1 : 0));
+        crtable = write_interpolated_pixels ? VIDEO_LINE_TABLE(color_tab, crtable, (ys ? ys - 1 : 0)) : VIDEO_LINE_TABLE(color_tab, cvtable, (ys ? ys - 1 : 0));
     } else {
-        cbtable = write_interpolated_pixels ? color_tab->cbtable_odd : color_tab->cutable_odd;
-        crtable = write_interpolated_pixels ? color_tab->crtable_odd : color_tab->cvtable_odd;
+        cbtable = write_interpolated_pixels ? VIDEO_LINE_TABLE(color_tab, cbtable_odd, (ys ? ys - 1 : 0)) : VIDEO_LINE_TABLE(color_tab, cutable_odd, (ys ? ys - 1 : 0));
+        crtable = write_interpolated_pixels ? VIDEO_LINE_TABLE(color_tab, crtable_odd, (ys ? ys - 1 : 0)) : VIDEO_LINE_TABLE(color_tab, cvtable_odd, (ys ? ys - 1 : 0));
     }
 
     /* Initialize line */
@@ -155,6 +156,7 @@ void render_generic_2x2_pal(video_render_color_tables_t *color_tab,
 
     /* height & 1 == 0. */
     for (y = yys; y < yys + height + 1; y += 2) {
+        unsigned int source_line = ((y == yys + height && y == (unsigned int)(last_line + 1)) ? (y >> 1) - 1 : (y >> 1));
         /* when we are dealing with the last line, the rules change:
          * we no longer write the main output to screen, we just put it into
          * the scanline. */
@@ -183,6 +185,8 @@ void render_generic_2x2_pal(video_render_color_tables_t *color_tab,
                              : &color_tab->rgbscratchbuffer[0];
         }
 
+        ytablel = VIDEO_LINE_TABLE(color_tab, ytablel, source_line);
+        ytableh = VIDEO_LINE_TABLE(color_tab, ytableh, source_line);
         /* current source image for YUV xform */
         tmpsrc = src;
         /* prev line's YUV-xformed data */
@@ -190,12 +194,12 @@ void render_generic_2x2_pal(video_render_color_tables_t *color_tab,
 
         if (y & 2) { /* odd sourceline */
             off_flip = off;
-            cbtable = write_interpolated_pixels ? color_tab->cbtable_odd : color_tab->cutable_odd;
-            crtable = write_interpolated_pixels ? color_tab->crtable_odd : color_tab->cvtable_odd;
+            cbtable = write_interpolated_pixels ? VIDEO_LINE_TABLE(color_tab, cbtable_odd, source_line) : VIDEO_LINE_TABLE(color_tab, cutable_odd, source_line);
+            crtable = write_interpolated_pixels ? VIDEO_LINE_TABLE(color_tab, crtable_odd, source_line) : VIDEO_LINE_TABLE(color_tab, cvtable_odd, source_line);
         } else {
             off_flip = 1 << 5;
-            cbtable = write_interpolated_pixels ? color_tab->cbtable : color_tab->cutable;
-            crtable = write_interpolated_pixels ? color_tab->crtable : color_tab->cvtable;
+            cbtable = write_interpolated_pixels ? VIDEO_LINE_TABLE(color_tab, cbtable, source_line) : VIDEO_LINE_TABLE(color_tab, cutable, source_line);
+            crtable = write_interpolated_pixels ? VIDEO_LINE_TABLE(color_tab, crtable, source_line) : VIDEO_LINE_TABLE(color_tab, cvtable, source_line);
         }
 
         l = ytablel[tmpsrc[1]] + ytableh[tmpsrc[2]] + ytablel[tmpsrc[3]];

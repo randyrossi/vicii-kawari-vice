@@ -85,8 +85,8 @@ render_generic_1x1_ntsc(video_render_color_tables_t *color_tab, const uint8_t *s
 {
     const int32_t *cbtable;
     const int32_t *crtable;
-    const int32_t *ytablel = color_tab->ytablel;
-    const int32_t *ytableh = color_tab->ytableh;
+    const int32_t *ytablel;
+    const int32_t *ytableh;
     const uint8_t *tmpsrc;
     uint8_t *tmptrg;
     unsigned int x, y;
@@ -109,11 +109,13 @@ render_generic_1x1_ntsc(video_render_color_tables_t *color_tab, const uint8_t *s
     off_flip = 1 << 6;
 
     for (y = ys; y < height + ys; y++) {
+        ytablel = VIDEO_LINE_TABLE(color_tab, ytablel, y);
+        ytableh = VIDEO_LINE_TABLE(color_tab, ytableh, y);
         tmpsrc = src;
         tmptrg = trg;
 
-        cbtable = yuvtarget ? color_tab->cutable : color_tab->cbtable;
-        crtable = yuvtarget ? color_tab->cvtable : color_tab->crtable;
+        cbtable = yuvtarget ? VIDEO_LINE_TABLE(color_tab, cutable, y) : VIDEO_LINE_TABLE(color_tab, cbtable, y);
+        crtable = yuvtarget ? VIDEO_LINE_TABLE(color_tab, cvtable, y) : VIDEO_LINE_TABLE(color_tab, crtable, y);
 
         /* one scanline */
         for (x = 0; x < width; x++) {

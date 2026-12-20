@@ -48,6 +48,9 @@
 #include "vicii-mem.h"
 #include "vicii-resources.h"
 #include "vicii.h"
+#include "video.h"
+#include "videoarch.h"
+#include "palette.h"
 #include "viciitypes.h"
 
 static inline void check_badline(void)
@@ -255,8 +258,44 @@ static inline void vicii_cycle_start_of_frame(void)
     vicii.hires_blink_ctr = vicii.hires_blink_ctr & 0b111111;
 }
 
+/* KAWARI_LIVE_RASTER: cache converted colors before drawing this row. */
+int vicii_kawari_raster_palettes = 1;
+static video_raster_palette_t kawari_raster_palettes[VIDEO_RASTER_LINES];
+static void kawari_latch_raster_palette(void)
+{
+    video_canvas_t *canvas = vicii.raster.canvas;
+    video_render_color_tables_t *t;
+    video_raster_palette_t *row;
+    if (!canvas || !canvas->videoconfig) return;
+    t = &canvas->videoconfig->color_tables;
+    if (!vicii_kawari_raster_palettes) {
+        t->raster_palettes = NULL;
+        t->raster_palette_lines = 0;
+        return;
+    }
+    if (vicii.raster_line >= VIDEO_RASTER_LINES) return;
+    if (!t->updated && video_color_update_palette(canvas) < 0) return;
+    if (!canvas->palette || canvas->palette->num_entries < 16) return;
+    row = &kawari_raster_palettes[vicii.raster_line];
+    memcpy(row->physical_colors, t->physical_colors, sizeof(row->physical_colors));
+    memcpy(row->ytableh, t->ytableh, sizeof(row->ytableh));
+    memcpy(row->ytablel, t->ytablel, sizeof(row->ytablel));
+    memcpy(row->cbtable, t->cbtable, sizeof(row->cbtable));
+    memcpy(row->cbtable_odd, t->cbtable_odd, sizeof(row->cbtable_odd));
+    memcpy(row->crtable, t->crtable, sizeof(row->crtable));
+    memcpy(row->crtable_odd, t->crtable_odd, sizeof(row->crtable_odd));
+    memcpy(row->cutable, t->cutable, sizeof(row->cutable));
+    memcpy(row->cutable_odd, t->cutable_odd, sizeof(row->cutable_odd));
+    memcpy(row->cvtable, t->cvtable, sizeof(row->cvtable));
+    memcpy(row->cvtable_odd, t->cvtable_odd, sizeof(row->cvtable_odd));
+    row->valid = 1;
+    t->raster_palettes = kawari_raster_palettes;
+    t->raster_palette_lines = vicii.screen_height;
+}
+
 static inline void vicii_cycle_end_of_line(void)
 {
+    kawari_latch_raster_palette();
     vicii_raster_draw_handler();
     if (vicii.raster_line == vicii.screen_height - 1) {
         vicii.start_of_frame = 1;

@@ -39,6 +39,7 @@
 #include "maincpu.h"
 #include "types.h"
 #include "vicii-chip-model.h"
+#include "vicii-color.h"
 #include "vicii-coproc.h"
 #include "vicii-cycle.h"
 #include "vicii-draw-cycle.h"
@@ -258,7 +259,7 @@ static inline void vicii_cycle_start_of_frame(void)
     vicii.hires_blink_ctr = vicii.hires_blink_ctr & 0b111111;
 }
 
-/* KAWARI_LIVE_RASTER: cache converted colors before drawing this row. */
+/* KAWARI_LIVE_RASTER: associate output-time colors with their source row. */
 int vicii_kawari_raster_palettes = 1;
 static video_raster_palette_t kawari_raster_palettes[VIDEO_RASTER_LINES];
 static void kawari_latch_raster_palette(void)
@@ -276,7 +277,8 @@ static void kawari_latch_raster_palette(void)
     if (vicii.raster_line >= VIDEO_RASTER_LINES) return;
     if (!t->updated && video_color_update_palette(canvas) < 0) return;
     if (!canvas->palette || canvas->palette->num_entries < 16) return;
-    row = &kawari_raster_palettes[vicii.raster_line];
+    row = &kawari_raster_palettes[kawari_palette_source_line(
+        vicii.raster_line, vicii.screen_height, kawari_is_composite())];
     memcpy(row->physical_colors, t->physical_colors, sizeof(row->physical_colors));
     memcpy(row->ytableh, t->ytableh, sizeof(row->ytableh));
     memcpy(row->ytablel, t->ytablel, sizeof(row->ytablel));

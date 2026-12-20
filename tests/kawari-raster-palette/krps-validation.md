@@ -1,8 +1,14 @@
 # KRPS source-rebuild validation
 
-The frame-wide palette problem is improved, but this is **not yet a complete
-validation of issue #5**. The source-rebuilt RGB demo still has a one-scanline
-palette alignment error. The PR should remain a draft pending investigation.
+The one-scanline RGB palette offset is fixed. The live renderer now associates
+RGB output-time palettes with the preceding buffered source row, while keeping
+composite/YUV on its native row. The source-rebuilt RGB demo matches the palette
+sequence actually requested by the unmodified program on all 64,000 pixels,
+within two eight-bit channel levels.
+
+This remains validation of a **source rebuild**, not the unavailable released
+`krps.d64` or a physical-board capture. The unmodified RGB program also has a
+separate final-palette omission, described below.
 
 ## Provenance and limits
 
@@ -37,8 +43,9 @@ file used by the issue reporter.
 
 ## Test conditions
 
-The 13 production source files in the tested GTK3 build match PR commit
-`3ffab316e3a03070d8eb901740e88623edb764d9`. Tests use PAL, unfiltered 1x1
+The tested GTK3 build includes the RGB-delay follow-up in this branch. The prior
+capture was made at `3ffab316e3a03070d8eb901740e88623edb764d9`.
+Tests use PAL, unfiltered 1x1
 conversion, RGB or YUV color mode as appropriate, saturation/contrast/brightness/
 tint 1000 and gamma 2800.
 
@@ -61,35 +68,64 @@ Color counts below cover only the native 320x200 picture, excluding borders.
 The counts confirm that row-specific palettes reach the live display. They do
 not establish correct timing or hardware-equivalent colors.
 
-## Remaining RGB alignment error
+## RGB alignment fix and results
 
-An independent reference image was reconstructed directly from the rebuilt
-bitmap nibbles and corresponding row palettes, scaling six-bit RGB channels to
-eight bits. With the fix enabled, rows 1 through 199 match the **previous**
-palette row instead of their own; row 0 uses palette 0. Every pixel matches
-that previous-row interpretation within two eight-bit channel levels (maximum
-channel difference 1.953, mean 0.778).
+The hardware [DVI line buffer](https://github.com/randyrossi/vicii-kawari/blob/914f725b682bc7922de4609b43d140caa0aa06fb/hdl/hires_dvi_sync.v#L142-L148)
+keeps pixel indices one native raster line behind. The
+[RGB lookup consumes the buffered index](https://github.com/randyrossi/vicii-kawari/blob/914f725b682bc7922de4609b43d140caa0aa06fb/hdl/vicii.v#L1074-L1087),
+whereas composite consumes the native index. Latching both modes to the current
+source row was therefore incorrect. The fix maps an RGB palette sampled on
+input line L to source row L-1 (wrapping by chip height); composite keeps row L.
+It is independent of KRPS and changes no CPU, IRQ, DMA or application bytes.
 
-Against the intended same-row reference, only 6.3125% of pixels are within two
-levels in every channel. Mean absolute channel error improves from 45.291 with
-the fix disabled to 25.415 enabled, but the RGB image remains visibly striped.
-This residual timing/alignment discrepancy needs investigation; this test does
-not establish whether its cause is palette latching, IRQ/DMA timing, or the
-hires line-buffer model.
+Before this correction, rows 1..199 used the preceding palette and the RGB
+image was visibly striped (mean absolute channel error 25.415 against the
+same-row asset reference). After correction:
+
+- Rows 0..198 match their own bitmap-row palette within two channel levels.
+- All 200 rows / 64,000 pixels match the program-derived DMA reference within
+  two channel levels: maximum 2.000, mean 0.764.
+- Against the ideal asset reference that assumes all 200 palettes are loaded,
+  mean error is 0.813 and 99.53125% of pixels are within two channel levels.
+  All larger discrepancies are confined to the last bitmap row.
+- The updated 400-color RGB test uses the hardware's buffered-line timing.
+  A checker verifies both halves on every row, including rows 0 and 199, at
+  1x1 and 2x2. It passes this build and rejects the preceding build, which also
+  produced 400 colors but attached them to the wrong rows.
+- Native PAL unfiltered/CRT/Scale2x, YUV and NTSC checks pass. The automated C
+  converter tests pass, including RGB/composite row mapping and PAL/NTSC wrap.
+
+### Separate omission in the unchanged KRPS RGB program
+
+The upstream RGB routine starts Y at 50 and makes 200 DMA requests, reading
+lookup-table entries 50..249. Entries 50 and 51 both select `$8000` (palette 0);
+entry 249 selects `$B180` (palette 198). Palette 199 at `$B1C0` is in table entry
+250, which the loop never reaches. The final bitmap row consequently retains
+palette 198. This follows from the unchanged assembled code and lookup table,
+not an emulator-side replacement. The test leaves that behavior intact and
+compares against the palette sequence the program actually requests.
+
+The artifact reference (all 200 distinct palette rows) and the program-derived
+reference are both included so this limitation is visible.
 
 The HSV version also gains per-row colors and produces a recognizable image,
-but no pixel-exact HSV color or timing claim is made. It was not compared
+and its post-fix capture is byte-identical to the preceding build. No
+pixel-exact HSV color or timing claim is made. It was not compared
 against a physical Kawari capture.
 
 ### RGB: fix disabled
 
 ![Source-rebuilt KRPS RGB with fix disabled](krps-rgb-disabled.png)
 
-### RGB: fix enabled, with remaining row alignment error
+### RGB: fix enabled, with corrected row alignment
 
 ![Source-rebuilt KRPS RGB with fix enabled](krps-rgb-enabled.png)
 
-### Intended same-row reference from the rebuilt bitmap and palettes
+### Reference for the palette sequence requested by the unchanged program
+
+![Decoded rebuilt KRPS RGB program reference](krps-rgb-program-reference.png)
+
+### Ideal same-row reference including palette 199
 
 ![Decoded rebuilt KRPS RGB reference](krps-rgb-reference.png)
 

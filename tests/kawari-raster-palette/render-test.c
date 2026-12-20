@@ -6,6 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "video.h"
+#include "../../src/viciisc/vicii-color.h"
 #include "render1x1.h"
 #include "render2x2.h"
 #include "renderscale2x.h"
@@ -161,6 +162,14 @@ static void filtered(unsigned int mode)
 int main(void)
 {
     unsigned int mode;
+    CHECK(kawari_palette_source_line(52, 312, 0) == 51);
+    CHECK(kawari_palette_source_line(251, 312, 0) == 250);
+    CHECK(kawari_palette_source_line(0, 312, 0) == 311);
+    CHECK(kawari_palette_source_line(0, 263, 0) == 262);
+    CHECK(kawari_palette_source_line(1, 263, 0) == 0);
+    CHECK(kawari_palette_source_line(52, 312, 1) == 52);
+    CHECK(kawari_palette_source_line(0, 312, 1) == 0);
+    puts("PASS: RGB buffered-row mapping, PAL/NTSC wrap, native composite mapping");
     unfiltered();
     for (mode = 0; mode < 5; mode++) filtered(mode);
     return 0;

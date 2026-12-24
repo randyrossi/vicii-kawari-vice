@@ -284,7 +284,7 @@ static uint8_t fill_b;
 static uint16_t fill_idx;
 
 static uint16_t flash_bulk_vmem_addr;
-static uint16_t flash_bulk_flash_addr;
+static uint32_t flash_bulk_flash_addr;
 
 static void handle_eeprom_save(int reg, int value);
 static uint8_t read_vram(uint16_t addr) { return extraMem[addr]; }
@@ -293,6 +293,685 @@ static void write_vram(uint16_t addr, uint8_t value) { extraMem[addr] = value; }
 #define FLASH_BULK_OP 128
 #define FLASH_BULK_WRITE 1
 #define FLASH_BULK_READ  2
+
+/* ---- BEGIN SPI FLASH EMULATION ---- */
+
+// Emulation of the two SPI devices the 6510 can talk to when it bit
+// bangs SPI_REG (bit 8 low):
+//
+//    W25Q16JV (2MB) flash that holds the FPGA bitstreams. The backing
+//    store is the same file the bulk flash operations use
+//    (fpga_flash_file_name).
+//
+//    M95160-D (2KB) EEPROM that holds the saved settings. See the
+//    EEPROM section further down for its backing store.
+//
+// SPI_REG write bits when bit 8 is low:
+//    bit 1 (1) : flash select (active low)
+//    bit 2 (2) : clock
+//    bit 3 (4) : data out (to device DI)
+//    bit 4 (8) : eeprom select (active low)
+//
+// Clock and data lines are shared. Bits 1 and 4 pick the device. A
+// device samples DI on the rising edge of the clock and shifts the
+// next bit onto DO on the falling edge (works for SPI modes 0 and 3).
+
+#define SPI_FLASH_SIZE        0x200000
+#define SPI_FLASH_ADDR_MASK   (SPI_FLASH_SIZE - 1)
+#define SPI_FLASH_PAGE_SIZE   256
+#define SPI_FLASH_SECTOR_SIZE 4096
+#define SPI_FLASH_MID         0xef  // Winbond
+#define SPI_FLASH_DID         0x14  // W25Q16
+#define SPI_FLASH_JEDEC_TYPE  0x40
+#define SPI_FLASH_JEDEC_CAP   0x15
+
+#define SPI_FLASH_SEL  1
+#define SPI_CLK        2
+#define SPI_DATA       4
+#define SPI_EEPROM_SEL 8
+
+// What SPI_REG bit 1 reads back when no device is driving its output.
+#define SPI_DO_IDLE 0
+
+// Line level state of one device on the SPI bus. The device specific
+// code only sees whole bytes (byte_in) and the end of a transaction
+// (deselect), and queues bytes to send with spi_dev_set_out().
+typedef struct spi_dev_s {
+   int sel;                         // select line, high = not selected
+   uint8_t in_shift;                // bits clocked in so far
+   int in_bits;                     // num bits in in_shift
+   uint8_t out_shift;               // byte being clocked out
+   int out_active;                  // device is driving DO
+   int out;                         // DO line of the device
+   void (*byte_in)(uint8_t value);  // a complete byte was clocked in
+   void (*deselect)(void);          // select line went high
+} spi_dev_t;
+
+static void spi_flash_byte_in(uint8_t value);
+static void spi_flash_deselect(void);
+static void spi_eeprom_byte_in(uint8_t value);
+static void spi_eeprom_deselect(void);
+
+static spi_dev_t spi_flash_dev =
+   { 1, 0, 0, 0, 0, SPI_DO_IDLE, spi_flash_byte_in, spi_flash_deselect };
+static spi_dev_t spi_eeprom_dev =
+   { 1, 0, 0, 0, 0, SPI_DO_IDLE, spi_eeprom_byte_in, spi_eeprom_deselect };
+static int spi_clk = 1;             // shared clock line
+
+static void spi_dev_set_out(spi_dev_t *dev, uint8_t value) {
+   dev->out_shift = value;
+   dev->out_active = 1;
+}
+
+#define SPI_CMD_WRITE          0x02
+#define SPI_CMD_READ           0x03
+#define SPI_CMD_WRITE_DISABLE  0x04
+#define SPI_CMD_READ_STATUS    0x05
+#define SPI_CMD_WRITE_ENABLE   0x06
+#define SPI_CMD_BLOCK_ERASE_4K 0x20
+#define SPI_CMD_ENABLE_RESET   0x66
+#define SPI_CMD_DEVICE_ID      0x90
+#define SPI_CMD_RESET          0x99
+#define SPI_CMD_JEDEC_ID       0x9f
+#define SPI_CMD_NONE           -1
+#define SPI_CMD_IGNORED        -2
+
+#define SPI_STATUS_BUSY 1
+#define SPI_STATUS_WEL  2
+
+// How long the device reports BUSY after a program/erase, in do_flash()
+// ticks (4 per cpu cycle). Typical datasheet times : 0.4ms page program,
+// 45ms sector erase.
+#define SPI_PROGRAM_BUSY_TICKS 1600
+#define SPI_ERASE_BUSY_TICKS   180000
+
+static int spi_cmd = SPI_CMD_NONE;  // instruction for this transaction
+static int spi_arg_count;           // num bytes received after instruction
+static uint32_t spi_addr;
+static uint8_t spi_page_buf[SPI_FLASH_PAGE_SIZE];
+static int spi_page_count;          // num data bytes received for WRITE
+static int spi_wel;                 // write enable latch
+static int spi_reset_enabled;       // previous instruction was ENABLE_RESET
+static int spi_busy_ticks;          // > 0 while program/erase in progress
+
+// Open the fpga flash image for read/write, creating an erased image
+// if there isn't one yet. Returns NULL if we have nothing to work with.
+static FILE* fpga_flash_open(void) {
+   static int warned = 0;
+   FILE *fp = NULL;
+   if (fpga_flash_file_name) {
+      fp = fopen(fpga_flash_file_name, "r+b");
+      if (fp == NULL) {
+         fp = fopen(fpga_flash_file_name, "w+b");
+         if (fp != NULL) {
+            for (int i = 0; i < SPI_FLASH_SIZE; i++) {
+               fputc(0xff, fp);
+            }
+            fflush(fp);
+         }
+      }
+   }
+   if (fp == NULL && !warned) {
+      printf ("WARNING: Can't open kawari fpga flash file\n");
+      warned = 1;
+   }
+   return fp;
+}
+
+// Read len bytes at addr. Anything we can't get reads as erased.
+static void spi_flash_file_read(uint32_t addr, uint8_t *buf, int len) {
+   FILE *fp = fpga_flash_open();
+   memset(buf, 0xff, len);
+   if (fp != NULL) {
+      if (fseek(fp, addr, SEEK_SET) == 0) {
+         size_t got = fread(buf, 1, len, fp);
+         if (got < (size_t)len) {
+            memset(buf + got, 0xff, len - got);
+         }
+      }
+      fclose(fp);
+   }
+}
+
+static void spi_flash_file_write(uint32_t addr, uint8_t *buf, int len) {
+   FILE *fp = fpga_flash_open();
+   if (fp != NULL) {
+      if (fseek(fp, addr, SEEK_SET) == 0) {
+         fwrite(buf, 1, len, fp);
+      }
+      fclose(fp);
+   }
+}
+
+static uint8_t spi_flash_status(void) {
+   return (spi_busy_ticks > 0 ? SPI_STATUS_BUSY : 0) |
+          (spi_wel ? SPI_STATUS_WEL : 0);
+}
+
+static void spi_flash_set_out(uint8_t value) {
+   spi_dev_set_out(&spi_flash_dev, value);
+}
+
+static uint8_t spi_flash_read_byte(void) {
+   uint8_t value;
+   spi_flash_file_read(spi_addr, &value, 1);
+   spi_addr = (spi_addr + 1) & SPI_FLASH_ADDR_MASK;
+   return value;
+}
+
+// Called for every complete byte clocked into the device.
+static void spi_flash_byte_in(uint8_t value) {
+   if (spi_cmd == SPI_CMD_NONE) {
+      // First byte is the instruction
+      spi_cmd = value;
+      spi_arg_count = 0;
+      spi_addr = 0;
+      spi_page_count = 0;
+
+      // While a program/erase is in progress the device only responds
+      // to read status and reset.
+      if (spi_busy_ticks > 0 && value != SPI_CMD_READ_STATUS &&
+             value != SPI_CMD_ENABLE_RESET && value != SPI_CMD_RESET) {
+         spi_cmd = SPI_CMD_IGNORED;
+         return;
+      }
+
+      switch (value) {
+         case SPI_CMD_READ_STATUS:
+            spi_flash_set_out(spi_flash_status());
+            break;
+         case SPI_CMD_JEDEC_ID:
+            spi_flash_set_out(SPI_FLASH_MID);
+            break;
+         case SPI_CMD_WRITE:
+            memset(spi_page_buf, 0xff, SPI_FLASH_PAGE_SIZE);
+            break;
+         case SPI_CMD_READ:
+         case SPI_CMD_WRITE_DISABLE:
+         case SPI_CMD_WRITE_ENABLE:
+         case SPI_CMD_BLOCK_ERASE_4K:
+         case SPI_CMD_ENABLE_RESET:
+         case SPI_CMD_DEVICE_ID:
+         case SPI_CMD_RESET:
+            break;
+         default:
+            printf ("WARNING: SPI flash instruction 0x%02x not emulated!\n",
+               value);
+            spi_cmd = SPI_CMD_IGNORED;
+            break;
+      }
+      return;
+   }
+
+   spi_arg_count++;
+
+   switch (spi_cmd) {
+      case SPI_CMD_READ:
+         if (spi_arg_count <= 3) {
+            spi_addr = ((spi_addr << 8) | value) & SPI_FLASH_ADDR_MASK;
+         }
+         // Once we have the address, every 8 clocks gets the next byte
+         if (spi_arg_count >= 3) {
+            spi_flash_set_out(spi_flash_read_byte());
+         }
+         break;
+      case SPI_CMD_READ_STATUS:
+         // Status repeats (and is live) for as long as it is clocked
+         spi_flash_set_out(spi_flash_status());
+         break;
+      case SPI_CMD_WRITE:
+         if (spi_arg_count <= 3) {
+            spi_addr = ((spi_addr << 8) | value) & SPI_FLASH_ADDR_MASK;
+         } else {
+            // Data wraps around within the 256 byte page
+            spi_page_buf[(spi_addr + spi_page_count) &
+               (SPI_FLASH_PAGE_SIZE - 1)] = value;
+            spi_page_count++;
+         }
+         break;
+      case SPI_CMD_BLOCK_ERASE_4K:
+         if (spi_arg_count <= 3) {
+            spi_addr = ((spi_addr << 8) | value) & SPI_FLASH_ADDR_MASK;
+         }
+         break;
+      case SPI_CMD_DEVICE_ID:
+         if (spi_arg_count <= 3) {
+            spi_addr = ((spi_addr << 8) | value) & SPI_FLASH_ADDR_MASK;
+         }
+         // Address 0 gives MID then DID, address 1 gives DID then MID
+         if (spi_arg_count >= 3) {
+            spi_flash_set_out(((spi_arg_count - 3 + spi_addr) & 1) ?
+               SPI_FLASH_DID : SPI_FLASH_MID);
+         }
+         break;
+      case SPI_CMD_JEDEC_ID:
+         spi_flash_set_out(spi_arg_count == 1 ? SPI_FLASH_JEDEC_TYPE :
+            spi_arg_count == 2 ? SPI_FLASH_JEDEC_CAP : 0);
+         break;
+      default:
+         break;
+   }
+}
+
+// Select line went high. Instructions that change the device are
+// executed now, and only if select was raised on a byte boundary.
+static void spi_flash_deselect(void) {
+   int cmd = spi_flash_dev.in_bits == 0 ? spi_cmd : SPI_CMD_IGNORED;
+   int reset_was_enabled = spi_reset_enabled;
+
+   spi_reset_enabled = 0;
+
+   switch (cmd) {
+      case SPI_CMD_WRITE_ENABLE:
+         if (spi_arg_count == 0) spi_wel = 1;
+         break;
+      case SPI_CMD_WRITE_DISABLE:
+         if (spi_arg_count == 0) spi_wel = 0;
+         break;
+      case SPI_CMD_WRITE:
+         if (spi_arg_count > 3) {
+            if (!spi_wel) {
+               printf ("WARNING: SPI flash WRITE without WRITE_ENABLE ignored\n");
+            } else {
+               // Programming can only change bits from 1 to 0
+               uint8_t page[SPI_FLASH_PAGE_SIZE];
+               uint32_t page_addr = spi_addr & ~(SPI_FLASH_PAGE_SIZE - 1);
+               spi_flash_file_read(page_addr, page, SPI_FLASH_PAGE_SIZE);
+               for (int i = 0; i < SPI_FLASH_PAGE_SIZE; i++) {
+                  page[i] &= spi_page_buf[i];
+               }
+               spi_flash_file_write(page_addr, page, SPI_FLASH_PAGE_SIZE);
+               spi_busy_ticks = SPI_PROGRAM_BUSY_TICKS;
+            }
+         }
+         break;
+      case SPI_CMD_BLOCK_ERASE_4K:
+         if (spi_arg_count == 3) {
+            if (!spi_wel) {
+               printf ("WARNING: SPI flash ERASE without WRITE_ENABLE ignored\n");
+            } else {
+               uint8_t sector[SPI_FLASH_SECTOR_SIZE];
+               memset(sector, 0xff, SPI_FLASH_SECTOR_SIZE);
+               spi_flash_file_write(spi_addr & ~(SPI_FLASH_SECTOR_SIZE - 1),
+                  sector, SPI_FLASH_SECTOR_SIZE);
+               spi_busy_ticks = SPI_ERASE_BUSY_TICKS;
+            }
+         }
+         break;
+      case SPI_CMD_ENABLE_RESET:
+         if (spi_arg_count == 0) spi_reset_enabled = 1;
+         break;
+      case SPI_CMD_RESET:
+         // Only valid immediately after ENABLE_RESET
+         if (spi_arg_count == 0 && reset_was_enabled) {
+            spi_wel = 0;
+            spi_busy_ticks = 0;
+         }
+         break;
+      default:
+         break;
+   }
+
+   spi_cmd = SPI_CMD_NONE;
+}
+
+/* ---- EEPROM ---- */
+
+// M95160-D : 2048 bytes, 32 byte pages, 16 bit address, plus a lockable
+// 32 byte identification page.
+//
+// The HDL keeps saved settings at EEPROM address {bank[1:0], reg[7:0]}.
+// The emulator only has one bank and keeps it in the 256 byte config
+// flash file (flash_file_name, kawari_flash.bin), indexed by register.
+// So EEPROM addresses 0x000-0x0ff are read from / written to that file
+// and a setting saved through the registers is the same byte the 6510
+// sees when it bit bangs the EEPROM (and the other way around, after
+// the next start). The rest of the device (0x100-0x7ff, identification
+// page, lock and status register bits) only lives in memory and comes
+// up erased every time the emulator starts.
+
+#define SPI_EEPROM_SIZE        2048
+#define SPI_EEPROM_ADDR_MASK   (SPI_EEPROM_SIZE - 1)
+#define SPI_EEPROM_PAGE_SIZE   32
+#define SPI_EEPROM_FILE_SIZE   256    // part backed by flash_file_name
+#define SPI_EEPROM_ID_A10      0x400  // address bit that selects lock status
+#define SPI_EEPROM_MF          0x20   // ST
+#define SPI_EEPROM_FAMILY      0x00   // SPI
+#define SPI_EEPROM_DENSITY     0x0b   // 16 Kbit
+
+#define SPI_EEPROM_CMD_WRITE_STATUS  0x01
+#define SPI_EEPROM_CMD_WRITE         0x02
+#define SPI_EEPROM_CMD_READ          0x03
+#define SPI_EEPROM_CMD_WRITE_DISABLE 0x04
+#define SPI_EEPROM_CMD_READ_STATUS   0x05
+#define SPI_EEPROM_CMD_WRITE_ENABLE  0x06
+#define SPI_EEPROM_CMD_WRITE_ID      0x82  // lock id when a10 = 1
+#define SPI_EEPROM_CMD_READ_ID       0x83  // read lock status when a10 = 1
+
+// Status register bits kept by WRITE_STATUS : SRWD, BP1, BP0
+#define SPI_EEPROM_STATUS_MASK 0x8c
+#define SPI_EEPROM_STATUS_BP   0x0c
+
+// Write cycle time in do_flash() ticks (4 per cpu cycle), about 4ms.
+#define SPI_EEPROM_WRITE_BUSY_TICKS 16000
+
+static int eeprom_initialized;
+static uint8_t eeprom_mem[SPI_EEPROM_SIZE];  // only 0x100 and up is used
+static uint8_t eeprom_id_page[SPI_EEPROM_PAGE_SIZE];
+static int eeprom_id_locked;
+static uint8_t eeprom_status;         // SRWD, BP1, BP0
+static int eeprom_wel;                // write enable latch
+static int eeprom_busy_ticks;         // > 0 while write in progress
+static int eeprom_cmd = SPI_CMD_NONE; // instruction for this transaction
+static int eeprom_arg_count;          // num bytes received after instruction
+static uint32_t eeprom_addr;
+static uint8_t eeprom_page_buf[SPI_EEPROM_PAGE_SIZE];
+static uint32_t eeprom_page_mask;     // which page_buf bytes were received
+static int eeprom_page_count;         // num data bytes received
+
+static void spi_eeprom_init(void) {
+   if (!eeprom_initialized) {
+      memset(eeprom_mem, 0xff, SPI_EEPROM_SIZE);
+      memset(eeprom_id_page, 0xff, SPI_EEPROM_PAGE_SIZE);
+      eeprom_id_page[0] = SPI_EEPROM_MF;
+      eeprom_id_page[1] = SPI_EEPROM_FAMILY;
+      eeprom_id_page[2] = SPI_EEPROM_DENSITY;
+      eeprom_initialized = 1;
+   }
+}
+
+static uint8_t spi_eeprom_mem_read(uint32_t addr) {
+   uint8_t value = 0xff;
+   addr &= SPI_EEPROM_ADDR_MASK;
+   if (addr >= SPI_EEPROM_FILE_SIZE) {
+      return eeprom_mem[addr];
+   }
+   if (flash_file_name) {
+      FILE *fp = fopen(flash_file_name, "rb");
+      if (fp != NULL) {
+         if (fseek(fp, addr, SEEK_SET) == 0) {
+            int c = fgetc(fp);
+            if (c != EOF) value = c;
+         }
+         fclose(fp);
+      }
+   }
+   return value;
+}
+
+static void spi_eeprom_mem_write(uint32_t addr, uint8_t value) {
+   addr &= SPI_EEPROM_ADDR_MASK;
+   if (addr >= SPI_EEPROM_FILE_SIZE) {
+      eeprom_mem[addr] = value;
+   } else if (flash_file_name) {
+      FILE *fp = fopen(flash_file_name, "r+b");
+      if (fp != NULL) {
+         if (fseek(fp, addr, SEEK_SET) == 0) {
+            fputc(value, fp);
+         }
+         fclose(fp);
+      }
+   }
+}
+
+// Is addr write protected by the BP bits of the status register?
+static int spi_eeprom_protected(uint32_t addr) {
+   switch (eeprom_status & SPI_EEPROM_STATUS_BP) {
+      case 0x04: // upper quarter
+         return addr >= SPI_EEPROM_SIZE - SPI_EEPROM_SIZE / 4;
+      case 0x08: // upper half
+         return addr >= SPI_EEPROM_SIZE / 2;
+      case 0x0c: // everything
+         return 1;
+      default:
+         return 0;
+   }
+}
+
+static uint8_t spi_eeprom_read_status(void) {
+   return eeprom_status | (eeprom_busy_ticks > 0 ? SPI_STATUS_BUSY : 0) |
+          (eeprom_wel ? SPI_STATUS_WEL : 0);
+}
+
+// Called for every complete byte clocked into the device.
+static void spi_eeprom_byte_in(uint8_t value) {
+   spi_eeprom_init();
+
+   if (eeprom_cmd == SPI_CMD_NONE) {
+      // First byte is the instruction
+      eeprom_cmd = value;
+      eeprom_arg_count = 0;
+      eeprom_addr = 0;
+      eeprom_page_count = 0;
+      eeprom_page_mask = 0;
+
+      // While a write is in progress the device only responds to
+      // read status.
+      if (eeprom_busy_ticks > 0 && value != SPI_EEPROM_CMD_READ_STATUS) {
+         eeprom_cmd = SPI_CMD_IGNORED;
+         return;
+      }
+
+      switch (value) {
+         case SPI_EEPROM_CMD_READ_STATUS:
+            spi_dev_set_out(&spi_eeprom_dev, spi_eeprom_read_status());
+            break;
+         case SPI_EEPROM_CMD_WRITE_STATUS:
+         case SPI_EEPROM_CMD_WRITE:
+         case SPI_EEPROM_CMD_READ:
+         case SPI_EEPROM_CMD_WRITE_DISABLE:
+         case SPI_EEPROM_CMD_WRITE_ENABLE:
+         case SPI_EEPROM_CMD_WRITE_ID:
+         case SPI_EEPROM_CMD_READ_ID:
+            break;
+         default:
+            printf ("WARNING: SPI eeprom instruction 0x%02x not emulated!\n",
+               value);
+            eeprom_cmd = SPI_CMD_IGNORED;
+            break;
+      }
+      return;
+   }
+
+   eeprom_arg_count++;
+
+   switch (eeprom_cmd) {
+      case SPI_EEPROM_CMD_READ_STATUS:
+         // Status repeats (and is live) for as long as it is clocked
+         spi_dev_set_out(&spi_eeprom_dev, spi_eeprom_read_status());
+         break;
+      case SPI_EEPROM_CMD_WRITE_STATUS:
+         if (eeprom_arg_count == 1) {
+            eeprom_page_buf[0] = value;
+         }
+         break;
+      case SPI_EEPROM_CMD_READ:
+         if (eeprom_arg_count <= 2) {
+            eeprom_addr = (eeprom_addr << 8) | value;
+         }
+         // Once we have the address, every 8 clocks gets the next byte
+         if (eeprom_arg_count >= 2) {
+            spi_dev_set_out(&spi_eeprom_dev,
+               spi_eeprom_mem_read(eeprom_addr));
+            eeprom_addr = (eeprom_addr + 1) & SPI_EEPROM_ADDR_MASK;
+         }
+         break;
+      case SPI_EEPROM_CMD_READ_ID:
+         if (eeprom_arg_count <= 2) {
+            eeprom_addr = (eeprom_addr << 8) | value;
+         }
+         if (eeprom_arg_count >= 2) {
+            if (eeprom_addr & SPI_EEPROM_ID_A10) {
+               // Lock status
+               spi_dev_set_out(&spi_eeprom_dev, eeprom_id_locked ? 1 : 0);
+            } else {
+               int offset = (eeprom_addr + eeprom_arg_count - 2) &
+                  (SPI_EEPROM_PAGE_SIZE - 1);
+               spi_dev_set_out(&spi_eeprom_dev, eeprom_id_page[offset]);
+            }
+         }
+         break;
+      case SPI_EEPROM_CMD_WRITE:
+      case SPI_EEPROM_CMD_WRITE_ID:
+         if (eeprom_arg_count <= 2) {
+            eeprom_addr = (eeprom_addr << 8) | value;
+         } else {
+            // Data wraps around within the 32 byte page
+            int offset = (eeprom_addr + eeprom_page_count) &
+               (SPI_EEPROM_PAGE_SIZE - 1);
+            eeprom_page_buf[offset] = value;
+            eeprom_page_mask |= 1u << offset;
+            eeprom_page_count++;
+         }
+         break;
+      default:
+         break;
+   }
+}
+
+// Select line went high. Instructions that change the device are
+// executed now, and only if select was raised on a byte boundary.
+static void spi_eeprom_deselect(void) {
+   int cmd = spi_eeprom_dev.in_bits == 0 ? eeprom_cmd : SPI_CMD_IGNORED;
+
+   switch (cmd) {
+      case SPI_EEPROM_CMD_WRITE_ENABLE:
+         if (eeprom_arg_count == 0) eeprom_wel = 1;
+         break;
+      case SPI_EEPROM_CMD_WRITE_DISABLE:
+         if (eeprom_arg_count == 0) eeprom_wel = 0;
+         break;
+      case SPI_EEPROM_CMD_WRITE_STATUS:
+         if (eeprom_arg_count == 1 && eeprom_wel) {
+            eeprom_status = eeprom_page_buf[0] & SPI_EEPROM_STATUS_MASK;
+            eeprom_busy_ticks = SPI_EEPROM_WRITE_BUSY_TICKS;
+         }
+         break;
+      case SPI_EEPROM_CMD_WRITE:
+         if (eeprom_page_count > 0) {
+            uint32_t page_addr = eeprom_addr & SPI_EEPROM_ADDR_MASK &
+               ~(SPI_EEPROM_PAGE_SIZE - 1);
+            if (!eeprom_wel) {
+               printf ("WARNING: SPI eeprom WRITE without WRITE_ENABLE ignored\n");
+            } else if (spi_eeprom_protected(page_addr)) {
+               printf ("WARNING: SPI eeprom WRITE to protected block ignored\n");
+               eeprom_wel = 0;
+            } else {
+               for (int i = 0; i < SPI_EEPROM_PAGE_SIZE; i++) {
+                  if (eeprom_page_mask & (1u << i)) {
+                     spi_eeprom_mem_write(page_addr + i, eeprom_page_buf[i]);
+                  }
+               }
+               eeprom_busy_ticks = SPI_EEPROM_WRITE_BUSY_TICKS;
+            }
+         }
+         break;
+      case SPI_EEPROM_CMD_WRITE_ID:
+         if (eeprom_page_count > 0) {
+            if (!eeprom_wel) {
+               printf ("WARNING: SPI eeprom WRITE ID without WRITE_ENABLE ignored\n");
+            } else if (eeprom_id_locked) {
+               printf ("WARNING: SPI eeprom id page is locked, write ignored\n");
+               eeprom_wel = 0;
+            } else {
+               if (eeprom_addr & SPI_EEPROM_ID_A10) {
+                  // Lock id. Bit 2 of the data byte must be set.
+                  if (eeprom_page_count == 1 &&
+                         (eeprom_page_buf[eeprom_addr &
+                            (SPI_EEPROM_PAGE_SIZE - 1)] & 2)) {
+                     eeprom_id_locked = 1;
+                  }
+               } else {
+                  for (int i = 0; i < SPI_EEPROM_PAGE_SIZE; i++) {
+                     if (eeprom_page_mask & (1u << i)) {
+                        eeprom_id_page[i] = eeprom_page_buf[i];
+                     }
+                  }
+               }
+               eeprom_busy_ticks = SPI_EEPROM_WRITE_BUSY_TICKS;
+            }
+         }
+         break;
+      default:
+         break;
+   }
+
+   eeprom_cmd = SPI_CMD_NONE;
+}
+
+/* ---- SPI BUS ---- */
+
+// One tick of do_flash()
+static void spi_flash_tick(void) {
+   if (spi_busy_ticks > 0) {
+      spi_busy_ticks--;
+      if (spi_busy_ticks == 0) {
+         // Write enable latch clears when program/erase completes
+         spi_wel = 0;
+      }
+   }
+   if (eeprom_busy_ticks > 0) {
+      eeprom_busy_ticks--;
+      if (eeprom_busy_ticks == 0) {
+         // Write enable latch clears when the write cycle completes
+         eeprom_wel = 0;
+      }
+   }
+}
+
+// New line levels for one device.
+static void spi_dev_set_lines(spi_dev_t *dev, int sel, int clk, int data) {
+   if (sel) {
+      if (!dev->sel) {
+         dev->deselect();
+         dev->in_bits = 0;
+         dev->out_active = 0;
+         dev->out = SPI_DO_IDLE;
+      }
+   } else if (dev->sel) {
+      // Selected. Start of a new instruction.
+      dev->in_bits = 0;
+      dev->out_active = 0;
+      dev->out = SPI_DO_IDLE;
+   } else if (clk && !spi_clk) {
+      // Rising edge, device samples its input
+      dev->in_shift = (dev->in_shift << 1) | data;
+      dev->in_bits++;
+      if (dev->in_bits == 8) {
+         dev->in_bits = 0;
+         dev->byte_in(dev->in_shift);
+      }
+   } else if (!clk && spi_clk) {
+      // Falling edge, device shifts out next bit
+      if (dev->out_active) {
+         dev->out = (dev->out_shift >> 7) & 1;
+         dev->out_shift <<= 1;
+      } else {
+         dev->out = SPI_DO_IDLE;
+      }
+   }
+   dev->sel = sel;
+}
+
+// The 6510 set the SPI lines directly through SPI_REG.
+static void spi_set_lines(uint8_t value) {
+   int clk = (value & SPI_CLK) ? 1 : 0;
+   int data = (value & SPI_DATA) ? 1 : 0;
+
+   spi_dev_set_lines(&spi_flash_dev, (value & SPI_FLASH_SEL) ? 1 : 0,
+      clk, data);
+   spi_dev_set_lines(&spi_eeprom_dev, (value & SPI_EEPROM_SEL) ? 1 : 0,
+      clk, data);
+   spi_clk = clk;
+}
+
+// SPI data in line (SPI_REG bit 1 on read). A device that is not
+// selected leaves its output at SPI_DO_IDLE.
+static int spi_get_data_in(void) {
+   return spi_flash_dev.out | spi_eeprom_dev.out;
+}
+
+/* ---- END SPI FLASH EMULATION ---- */
 
 /* Unused bits in VIC-II registers: these are always 1 when read.  */
 static const uint8_t unused_bits_in_registers[0x40] =
@@ -1016,7 +1695,7 @@ void vicii_store(uint16_t addr, uint8_t value)
                        flash_op = FLASH_BULK_WRITE;      
                    }
                } else {
-                   printf ("WARNING: Direct SPI access not yet emulated!\n");
+                   spi_set_lines(value);
                }
             }
             break;
@@ -1425,7 +2104,7 @@ uint8_t vicii_read(uint16_t addr)
             break;
         case 0x34:
             if (extra_regs_activated)
-                value = (flash_busy << 1) | (flash_verify_error << 2);
+                value = spi_get_data_in() | (flash_busy << 1) | (flash_verify_error << 2);
             else
                 value = 0xff;
             break;
@@ -1622,6 +2301,8 @@ void do_flash(void) {
    //
    // For write, 42 write + 18 wait + 42 verify per byte
    // For read, 42 read per byte
+   spi_flash_tick();
+
    if (flash_op == FLASH_BULK_WRITE) {
       // Write from VMEM to FLASH
       flash_tick_count++;
@@ -1634,10 +2315,7 @@ void do_flash(void) {
           flash_byte_count++;
           if (flash_byte_count == 4096) { // assume efinix
              // Persist the page
-             FILE *fp = fopen(fpga_flash_file_name,"r+b");
-             fseek(fp, flash_bulk_flash_addr, SEEK_SET);
-             fwrite(&flash_page[0], 4096, 1, fp);
-             fclose(fp);
+             spi_flash_file_write(flash_bulk_flash_addr, flash_page, 4096);
              flash_op = 0;
              flash_busy = 0;
              flash_verify_error = 0; // assume always good
@@ -1651,10 +2329,7 @@ void do_flash(void) {
           flash_byte_count++;
           if (flash_byte_count == 4096) { // assume efinix
              // Read the whole page at once
-             FILE *fp = fopen(fpga_flash_file_name,"rb");
-             fseek(fp, flash_bulk_flash_addr, SEEK_SET);
-             fread(&flash_page[0], 4096, 1, fp);
-             fclose(fp);
+             spi_flash_file_read(flash_bulk_flash_addr, flash_page, 4096);
     
              for (int i=0;i<4096;i++) {
                 write_vram(flash_bulk_vmem_addr, flash_page[i]);
@@ -1960,14 +2635,17 @@ static void handle_eeprom_save(int reg, int value) {
 
        if (!flash_file_name) return;
 
-       // Save to flash
-       // TODO: Use seek and write a single byte
-       FILE *fp = fopen(flash_file_name,"wb");
-       if (fp != NULL) {
-          for (int n=0;n<256;n++) {
-              fprintf(fp,"%c", overlayMem[n]);
+       // Save just this register, like the HDL does. Rewriting the
+       // whole file from overlayMem would undo anything the 6510 wrote
+       // by bit banging the EEPROM (see spi_eeprom_mem_write).
+       if (reg >= 0 && reg < 256) {
+          FILE *fp = fopen(flash_file_name,"r+b");
+          if (fp != NULL) {
+             if (fseek(fp, reg, SEEK_SET) == 0) {
+                fputc(value & 0xff, fp);
+             }
+             fclose(fp);
           }
-          fclose(fp);
        }
        // Bit 16 goes off to indicate we are done, but we are not emulating
        // flash delay anyway, so it never went high. TODO: Set high and then

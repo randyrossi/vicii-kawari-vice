@@ -31,15 +31,22 @@
 #include "renderscale2x.h"
 #include "types.h"
 
-static uint32_t scale2x(const uint32_t *colortab, const uint8_t **srcx1,
+static uint32_t scale2x(const uint32_t *colortab, const uint32_t *tab_y1, const uint32_t *tab_y2, int raster_palette, const uint8_t **srcx1,
                      const uint8_t **srcx2, const uint8_t **srcy1,
                      const uint8_t **srcy2, const uint8_t **srce)
 {
     uint32_t colx1, coly1, cole;
 
-    colx1 = **srcx1;
-    coly1 = **srcy1;
-    cole = colortab[colx1 == coly1 && **srcx2 != coly1 && colx1 != **srcy2 ? colx1 : **srce];
+    if (!raster_palette) {
+        colx1 = **srcx1;
+        coly1 = **srcy1;
+        cole = colortab[colx1 == coly1 && **srcx2 != coly1 && colx1 != **srcy2 ? colx1 : **srce];
+    } else {
+        colx1 = colortab[**srcx1];
+        coly1 = tab_y1[**srcy1];
+        cole = colx1 == coly1 && colortab[**srcx2] != coly1 && colx1 != tab_y2[**srcy2]
+             ? colx1 : colortab[**srce];
+    }
 
     if (*srcx1 < *srcx2) {
         *srcx1 += 2;
@@ -62,7 +69,7 @@ void render_32_scale2x(const video_render_color_tables_t *color_tab,
                        const unsigned int xt, const unsigned int yt,
                        const unsigned int pitchs, const unsigned int pitcht)
 {
-    const uint32_t *colortab = color_tab->physical_colors;
+    const uint32_t *colortab, *tab_y1, *tab_y2;
     const uint8_t *tmpsrc;
     uint32_t *tmptrg;
     const uint8_t *srcx1, *srcx2, *srcy1, *srcy2;
@@ -73,6 +80,10 @@ void render_32_scale2x(const video_render_color_tables_t *color_tab,
     yys = (ys << 1) | (yt & 1);
 
     for (y = yys; y < (yys + height); y++) {
+        int row = y >> 1;
+        colortab = VIDEO_LINE_TABLE(color_tab, physical_colors, row);
+        tab_y1 = VIDEO_LINE_TABLE(color_tab, physical_colors, row + (y & 1 ? 1 : -1));
+        tab_y2 = VIDEO_LINE_TABLE(color_tab, physical_colors, row + (y & 1 ? -1 : 1));
         tmpsrc = src;
         tmptrg = (uint32_t *)trg;
         srcx1 = (xt & 1 ? tmpsrc + 1 : tmpsrc - 1);
@@ -81,7 +92,7 @@ void render_32_scale2x(const video_render_color_tables_t *color_tab,
         srcy2 = (y & 1 ? tmpsrc - pitchs : tmpsrc + pitchs);
 
         for (x = 0; x < width; x++) {
-            *tmptrg++ = scale2x(colortab, &srcx1, &srcx2, &srcy1, &srcy2, &tmpsrc);
+            *tmptrg++ = scale2x(colortab, tab_y1, tab_y2, color_tab->raster_palettes != NULL, &srcx1, &srcx2, &srcy1, &srcy2, &tmpsrc);
         }
 
         if (y & 1) {

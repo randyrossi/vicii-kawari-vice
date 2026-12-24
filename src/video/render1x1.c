@@ -56,6 +56,7 @@ void render_32_1x1_04(const video_render_color_tables_t *color_tab, const uint8_
         wend = (width - wstart) & 0x07; /* do not forget the rest*/
     }
     for (y = 0; y < height; y++) {
+        colortab = VIDEO_LINE_TABLE(color_tab, physical_colors, ys + y);
         tmpsrc = src;
         tmptrg = (uint32_t *)trg;
         for (x = 0; x < wstart; x++) {

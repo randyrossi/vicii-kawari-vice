@@ -98,6 +98,13 @@ static int set_vsp_bug_enabled(int val, void *param)
     return 0;
 }
 
+extern int vicii_kawari_raster_palettes;
+static int set_kawari_raster_palettes(int val, void *param)
+{
+    vicii_kawari_raster_palettes = val ? 1 : 0;
+    return 0;
+}
+
 static int set_kawari_yuv(int val, void *param)
 {
     vicii_resources.kawari_yuv = val ? 1 : 0;
@@ -191,6 +198,8 @@ static int set_model(int model, void *param)
 
 static const resource_int_t resources_int[] =
 {
+    { "VICIIKawariRasterPalette", 1, RES_EVENT_NO, NULL,
+      &vicii_kawari_raster_palettes, set_kawari_raster_palettes, NULL },
     { "VICIIBorderMode", VICII_NORMAL_BORDERS, RES_EVENT_SAME, NULL,
       &vicii_resources.border_mode,
       set_border_mode, NULL },

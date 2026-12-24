@@ -80,8 +80,8 @@ render_generic_1x1_pal(video_render_color_tables_t *color_tab, const uint8_t *sr
 {
     const int32_t *cbtable;
     const int32_t *crtable;
-    const int32_t *ytablel = color_tab->ytablel;
-    const int32_t *ytableh = color_tab->ytableh;
+    const int32_t *ytablel;
+    const int32_t *ytableh;
     const uint8_t *tmpsrc;
     uint8_t *tmptrg;
     unsigned int x, y;
@@ -104,11 +104,11 @@ render_generic_1x1_pal(video_render_color_tables_t *color_tab, const uint8_t *sr
 
     /* is the previous line odd or even? (inverted condition!) */
     if (ys & 1) {
-        cbtable = yuvtarget ? color_tab->cutable : color_tab->cbtable;
-        crtable = yuvtarget ? color_tab->cvtable : color_tab->crtable;
+        cbtable = yuvtarget ? VIDEO_LINE_TABLE(color_tab, cutable, (ys ? ys - 1 : 0)) : VIDEO_LINE_TABLE(color_tab, cbtable, (ys ? ys - 1 : 0));
+        crtable = yuvtarget ? VIDEO_LINE_TABLE(color_tab, cvtable, (ys ? ys - 1 : 0)) : VIDEO_LINE_TABLE(color_tab, crtable, (ys ? ys - 1 : 0));
     } else {
-        cbtable = yuvtarget ? color_tab->cutable_odd : color_tab->cbtable_odd;
-        crtable = yuvtarget ? color_tab->cvtable_odd : color_tab->crtable_odd;
+        cbtable = yuvtarget ? VIDEO_LINE_TABLE(color_tab, cutable_odd, (ys ? ys - 1 : 0)) : VIDEO_LINE_TABLE(color_tab, cbtable_odd, (ys ? ys - 1 : 0));
+        crtable = yuvtarget ? VIDEO_LINE_TABLE(color_tab, cvtable_odd, (ys ? ys - 1 : 0)) : VIDEO_LINE_TABLE(color_tab, crtable_odd, (ys ? ys - 1 : 0));
     }
 
     /* prepare previous (delay-)line */
@@ -129,6 +129,8 @@ render_generic_1x1_pal(video_render_color_tables_t *color_tab, const uint8_t *sr
     off = (int) (((float) config->video_resources.pal_oddlines_offset * (1.5f / 2000.0f) - (1.5f / 2.0f - 1.0f)) * (1 << 5));
 
     for (y = ys; y < height + ys; y++) {
+        ytablel = VIDEO_LINE_TABLE(color_tab, ytablel, y);
+        ytableh = VIDEO_LINE_TABLE(color_tab, ytableh, y);
         tmpsrc = src;
         tmptrg = trg;
 
@@ -136,12 +138,12 @@ render_generic_1x1_pal(video_render_color_tables_t *color_tab, const uint8_t *sr
 
         if (y & 1) { /* odd sourceline */
             off_flip = off;
-            cbtable = yuvtarget ? color_tab->cutable_odd : color_tab->cbtable_odd;
-            crtable = yuvtarget ? color_tab->cvtable_odd : color_tab->crtable_odd;
+            cbtable = yuvtarget ? VIDEO_LINE_TABLE(color_tab, cutable_odd, y) : VIDEO_LINE_TABLE(color_tab, cbtable_odd, y);
+            crtable = yuvtarget ? VIDEO_LINE_TABLE(color_tab, cvtable_odd, y) : VIDEO_LINE_TABLE(color_tab, crtable_odd, y);
         } else {
             off_flip = 1 << 5;
-            cbtable = yuvtarget ? color_tab->cutable : color_tab->cbtable;
-            crtable = yuvtarget ? color_tab->cvtable : color_tab->crtable;
+            cbtable = yuvtarget ? VIDEO_LINE_TABLE(color_tab, cutable, y) : VIDEO_LINE_TABLE(color_tab, cbtable, y);
+            crtable = yuvtarget ? VIDEO_LINE_TABLE(color_tab, cvtable, y) : VIDEO_LINE_TABLE(color_tab, crtable, y);
         }
 
         /* one scanline */

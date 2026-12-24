@@ -33,6 +33,20 @@
 
 struct video_canvas_s;
 
+/* RGB/DVI resolves color after the one-line pixel-index buffer in
+ * hires_vga_sync.v / hires_dvi_sync.v. Composite resolves the native line.
+ * Map a palette sampled on an input raster line to its source pixel row.
+ */
+static inline unsigned int kawari_palette_source_line(unsigned int line,
+                                                      unsigned int lines,
+                                                      int composite)
+{
+    if (composite || lines == 0) {
+        return line;
+    }
+    return line ? line - 1 : lines - 1;
+}
+
 extern int kawari_is_composite(void);
 extern void kawari_set_composite(int composite);
 extern void kawari_set_rgb(int colorIndex, int channel, int value);

@@ -486,6 +486,15 @@ static void video_calc_gammatable(video_render_color_tables_t *color_tab, video_
     float bri, con, gam, scn, v;
     double factor;
     uint32_t vi;
+    int key[8] = { video_resources->color_brightness,
+        video_resources->color_contrast, video_resources->color_gamma,
+        video_resources->pal_scanlineshade, video,
+        (int)color_tab->color_red[255], (int)color_tab->color_grn[255],
+        (int)color_tab->color_blu[255] };
+    if (color_tab->gamma_cache_valid &&
+        !memcmp(key, color_tab->gamma_cache_key, sizeof(key))) return;
+    memcpy(color_tab->gamma_cache_key, key, sizeof(key));
+    color_tab->gamma_cache_valid = 1;
     DBG(("video_calc_gammatable"));
 #ifdef DEBUG_NEUTRAL_SETTINGS
     scn = 1.0;

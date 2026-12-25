@@ -444,9 +444,32 @@ static int set_exit_screenshot_name1(const char *val, void *param)
     return 0;
 }
 
+static char *RecordFramesName = NULL;
+static char *RecordFramesFormat = NULL;
+
+static int set_record_frames_name(const char *val, void *param)
+{
+    util_string_set(&RecordFramesName, val);
+    screenshot_set_frames_name(RecordFramesName);
+    return 0;
+}
+
+static int set_record_frames_format(const char *val, void *param)
+{
+    /* the driver is checked when recording starts, as the graphics
+       drivers may not be registered yet when resources are set up */
+    util_string_set(&RecordFramesFormat, val);
+    screenshot_set_frames_driver(RecordFramesFormat);
+    return 0;
+}
+
 static resource_string_t resources_string[] = {
     { "ExitScreenshotName", "", RES_EVENT_NO, NULL,
       &ExitScreenshotName, set_exit_screenshot_name, NULL },
+    { "RecordFramesName", "", RES_EVENT_NO, NULL,
+      &RecordFramesName, set_record_frames_name, NULL },
+    { "RecordFramesFormat", "PNG", RES_EVENT_NO, NULL,
+      &RecordFramesFormat, set_record_frames_format, NULL },
     RESOURCE_STRING_LIST_END
 };
 
@@ -481,6 +504,8 @@ void machine_common_resources_shutdown(void)
 {
     lib_free(ExitScreenshotName);
     lib_free(ExitScreenshotName1);
+    lib_free(RecordFramesName);
+    lib_free(RecordFramesFormat);
 }
 
 static const cmdline_option_t cmdline_options_c128[] =
@@ -494,6 +519,12 @@ static const cmdline_option_t cmdline_options_c128[] =
     { "-exitscreenshotvicii", SET_RESOURCE, CMDLINE_ATTRIB_NEED_ARGS,
       NULL, NULL, "ExitScreenshotName1", NULL,
       "<Name>", "Set name of screenshot to save when emulator exits." },
+    { "-recordframes", SET_RESOURCE, CMDLINE_ATTRIB_NEED_ARGS,
+      NULL, NULL, "RecordFramesName", NULL,
+      "<Name>", "Save every frame as a picture, <Name>-000000.png, <Name>-000001.png, ..." },
+    { "-recordframesformat", SET_RESOURCE, CMDLINE_ATTRIB_NEED_ARGS,
+      NULL, NULL, "RecordFramesFormat", NULL,
+      "<Driver>", "Picture format for -recordframes (a screenshot driver, e.g. PNG, BMP; default PNG)" },
     CMDLINE_LIST_END
 };
 
@@ -505,6 +536,12 @@ static const cmdline_option_t cmdline_options[] =
     { "-exitscreenshot", SET_RESOURCE, CMDLINE_ATTRIB_NEED_ARGS,
       NULL, NULL, "ExitScreenshotName", NULL,
       "<Name>", "Set name of screenshot to save when emulator exits." },
+    { "-recordframes", SET_RESOURCE, CMDLINE_ATTRIB_NEED_ARGS,
+      NULL, NULL, "RecordFramesName", NULL,
+      "<Name>", "Save every frame as a picture, <Name>-000000.png, <Name>-000001.png, ..." },
+    { "-recordframesformat", SET_RESOURCE, CMDLINE_ATTRIB_NEED_ARGS,
+      NULL, NULL, "RecordFramesFormat", NULL,
+      "<Driver>", "Picture format for -recordframes (a screenshot driver, e.g. PNG, BMP; default PNG)" },
     CMDLINE_LIST_END
 };
 
